@@ -53,7 +53,10 @@ Commands:
       --disk <path>                 Attach disk to vng (repeatable)
       --append <arg>                Add kernel cmdline argument (repeatable)
       -- <extra args>               Extra arguments passed to vng
-  patch <task> [--base <ref>]       Export commits (and any uncommitted diff) to patches/<task>/
+  patch <task> [--base <ref>] [--subject-prefix <prefix>]
+                                    Export commits (and any uncommitted diff) to patches/<task>/
+                                    --subject-prefix passes through to git format-patch
+                                    Prints a git send-email --dry-run review command
   clean <task> [--variant <name>]   Delete build/<task>[/<variant>] (source worktree kept)
   done <task> [--force]             Export patches, delete build dir and remove worktree.
                                     Refuses dirty worktree unless --force. Branch is kept.
@@ -73,6 +76,7 @@ Examples:
   ks run my-fix --variant default --cpus 4 --memory 4G --exec 'uname -a'
   ks run my-fix --variant kasan --cpus 4 --memory 6G --exec 'dmesg | tail'
   ks patch my-fix
+  ks patch my-fix --subject-prefix 'PATCH sched_ext/for-7.5-fixes'
   ks done my-fix
 EOF
 }
@@ -497,17 +501,19 @@ cmd_run() {
 }
 
 cmd_patch() {
-  local task="" base=""
+  local task="" base="" subject_prefix=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --base) [ $# -ge 2 ] || die "--base needs an argument"; base="$2"; shift 2 ;;
       --base=*) base="${1#*=}"; shift ;;
+      --subject-prefix) [ $# -ge 2 ] || die "--subject-prefix needs an argument"; subject_prefix="$2"; shift 2 ;;
+      --subject-prefix=*) subject_prefix="${1#*=}"; shift ;;
       -h|--help) usage; exit 0 ;;
       -*) die "unknown patch option: $1" ;;
       *) [ -z "$task" ] || die "unexpected argument: $1"; task="$1"; shift ;;
     esac
   done
-  [ -n "$task" ] || die "usage: ks patch <task> [--base <ref>]"
+  [ -n "$task" ] || die "usage: ks patch <task> [--base <ref>] [--subject-prefix <prefix>]"
   local wt; wt=$(task_wt "$task")
   local common; common=$(git -C "$wt" rev-parse --git-common-dir)
   common=$(realpath "$common")
@@ -516,7 +522,7 @@ cmd_patch() {
   else
     base=$(task_meta "$task" base_commit "")
     if [ -z "$base" ]; then
-      base=$(git -C "$wt" rev-parse HEAD~1 2>/dev/null) || die "cannot determine base commit; pass --base <ref>"
+      base=$(git -C "$wt" rev-parse HEAD~1 2>/dev/null) || die "cannot determine base commit. Pass --base <ref>."
     fi
   fi
   local pdir="$KS_PATCH/$task"; mkdir -p "$pdir"
@@ -524,7 +530,10 @@ cmd_patch() {
   find "$pdir" -maxdepth 1 -type f \( -name '*.patch' -o -name 'uncommitted.diff' -o -name 'status.txt' -o -name 'series.txt' \) -delete
   local n=0
   if ! git -C "$wt" diff --quiet "$base" HEAD -- 2>/dev/null; then
-    git -C "$wt" format-patch -q --binary -o "$pdir" "$base"..HEAD
+    local fpcmd=(git -C "$wt" format-patch -q --binary -o "$pdir")
+    [ -n "$subject_prefix" ] && fpcmd+=(--subject-prefix "$subject_prefix")
+    fpcmd+=("$base"..HEAD)
+    "${fpcmd[@]}"
     n=$(find "$pdir" -maxdepth 1 -type f -name '*.patch' | wc -l)
   fi
   if ! git -C "$wt" diff --quiet HEAD -- 2>/dev/null; then
@@ -536,11 +545,31 @@ cmd_patch() {
     echo "base=$base"
     echo "head=$(git -C "$wt" rev-parse HEAD)"
     echo "branch=$(git -C "$wt" branch --show-current 2>/dev/null || echo detached)"
+    echo "subject_prefix=$subject_prefix"
     echo "commits=$n"
     echo "exported=$(date -Is)"
   } > "$pdir/series.txt"
   info "exported $n commit patch(es) to $pdir"
   ls -1 "$pdir"
+  local patch_files=()
+  mapfile -t patch_files < <(find "$pdir" -maxdepth 1 -type f -name '*.patch' | sort)
+  if [ "${#patch_files[@]}" -gt 0 ]; then
+    echo
+    echo "Review the patch series before sending (dry-run only):"
+    echo "  cd $wt"
+    echo "  git send-email --dry-run --suppress-cc=self \\"
+    echo "    --to-cmd=\"./scripts/get_maintainer.pl --norolestats --nol --no-git --no-git-fallback --no-fixes\" \\"
+    echo "    --cc-cmd=\"./scripts/get_maintainer.pl --norolestats --nom --nor --no-git --no-git-fallback --no-fixes\" \\"
+    local i f
+    for i in "${!patch_files[@]}"; do
+      f="${patch_files[$i]}"
+      if [ "$i" -eq $(( ${#patch_files[@]} - 1 )) ]; then
+        echo "    $f"
+      else
+        echo "    $f \\"
+      fi
+    done
+  fi
 }
 
 cmd_clean() {
