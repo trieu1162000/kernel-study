@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Check relative Markdown links in tracked files."""
+"""Check relative Markdown links against tracked files."""
+import os
 import re
 import subprocess
 import sys
@@ -10,14 +11,16 @@ LINK_RE = re.compile(r"\]\(([^)]+)\)")
 BAD = []
 
 
-def tracked_markdown():
-    out = subprocess.check_output(
-        ["git", "-C", str(ROOT), "ls-files", "-z", "--", "*.md"]
-    )
-    return [ROOT / p for p in out.decode().split("\0") if p]
+def git_ls_files(*args):
+    out = subprocess.check_output(["git", "-C", str(ROOT), "ls-files", "-z", *args])
+    return [p for p in out.decode().split("\0") if p]
 
 
-for md in tracked_markdown():
+TRACKED = set(git_ls_files())
+TRACKED_DIRS = {p.rsplit("/", i)[0] for p in TRACKED for i in range(1, p.count("/") + 1)}
+
+for name in sorted(p for p in TRACKED if p.endswith(".md")):
+    md = ROOT / name
     if not md.is_file():
         continue
     text = md.read_text(errors="replace")
@@ -28,11 +31,12 @@ for md in tracked_markdown():
         path = target.split("#", 1)[0]
         if not path:
             continue
-        if not (md.parent / path).exists():
-            BAD.append(f"{md.relative_to(ROOT)}: {target}")
+        rel = os.path.normpath(os.path.join(os.path.dirname(name), path))
+        if rel.startswith("..") or not (rel in TRACKED or rel in TRACKED_DIRS):
+            BAD.append(f"{name}: {target}")
 
 if BAD:
-    print("broken relative links:", file=sys.stderr)
+    print("broken or untracked relative links:", file=sys.stderr)
     print("\n".join(BAD), file=sys.stderr)
     raise SystemExit(1)
 print("documentation links: ok")
