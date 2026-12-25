@@ -39,6 +39,8 @@ Commands:
       --configitem K=V              Config item override (repeatable)
       --compiler <gcc|clang>        Compiler (default: gcc)
       -j, --jobs <N>                Build jobs (default: KS_JOBS or nproc)
+      --with-base                   Also build base_commit into <variant>-base
+                                    Reuses cached baseline worktree under src/.base/
       --no-ccache                   Disable ccache
       --verbose                     Informational flag (kept for compatibility)
       --dry-run                     Show config/make commands without building
@@ -73,6 +75,8 @@ Examples:
   ks rebase my-fix --base linux:origin/master --autostash
   ks rebase my-fix --base linux:origin/master --no-fetch
   ks build my-fix --config debug --variant default
+  ks build my-fix --variant repro --with-base --jobs 8
+  ks run my-fix --variant repro-base --cpus 4 --memory 4G
   ks build my-fix --config kasan --variant kasan --configitem CONFIG_KASAN=y
   ks run my-fix --variant default --cpus 4 --memory 4G --exec 'uname -a'
   ks run my-fix --variant kasan --cpus 4 --memory 6G --exec 'dmesg | tail'
@@ -353,11 +357,11 @@ cmd_status() {
   done
   total_build=$(du -sh "$KS_BUILD" 2>/dev/null | cut -f1 || true)
   echo
-  echo "mirrors: $(du -sh "$KS_MIRRORS" 2>/dev/null | cut -f1 || true)  builds: ${total_build:-0}  tasks: $(find "$KS_SRC" -mindepth 1 -maxdepth 1 -type d | wc -l)"
+  echo "mirrors: $(du -sh "$KS_MIRRORS" 2>/dev/null | cut -f1 || true)  builds: ${total_build:-0}  tasks: $(find "$KS_SRC" -mindepth 1 -maxdepth 1 -type d ! -name '.*' | wc -l)"
 }
 
 cmd_build() {
-  local task="" variant="default" jobs="${KS_JOBS:-$(nproc)}" compiler="gcc" no_ccache=0 dry_run=0 verbose=0
+  local task="" variant="default" jobs="${KS_JOBS:-$(nproc)}" compiler="gcc" no_ccache=0 dry_run=0 verbose=0 with_base=0
   local configs=() items=() extra=()
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -372,6 +376,7 @@ cmd_build() {
       --jobs|-j) [ $# -ge 2 ] || die "--jobs needs an argument"; jobs="$2"; shift 2 ;;
       --jobs=*|-j=*) jobs="${1#*=}"; shift ;;
       -j[0-9]*) jobs="${1#-j}"; shift ;;
+      --with-base) with_base=1; shift ;;
       --no-ccache) no_ccache=1; shift ;;
       --dry-run|-n) dry_run=1; shift ;;
       --verbose|-v) verbose=1; shift ;;
@@ -385,8 +390,6 @@ cmd_build() {
   [[ "$jobs" =~ ^[1-9][0-9]*$ ]] || die "invalid job count: $jobs"
   [[ "$variant" =~ ^[A-Za-z0-9._-]+$ ]] || die "invalid variant: $variant"
   local wt; wt=$(task_wt "$task")
-  local bdir="$KS_BUILD/$task/$variant"
-  mkdir -p "$bdir"
 
   local resolved_cfg=() cfg abs
   for cfg in "${configs[@]}"; do
@@ -412,50 +415,96 @@ cmd_build() {
     fi
   fi
 
-  local cfgcmd=(virtme-configkernel --defconfig --no-update)
-  for cfg in "${resolved_cfg[@]}"; do cfgcmd+=(--custom "$cfg"); done
-  for cfg in "${items[@]}"; do cfgcmd+=(--configitem "$cfg"); done
-  cfgcmd+=("O=$bdir" "${envs[@]}")
-
   local target="bzImage"
   local host_arch; host_arch=$(uname -m)
   if [ "$host_arch" = "aarch64" ] || [ "$host_arch" = "arm64" ]; then target="Image"; fi
-  local mkcmd=(make -C "$wt" "O=$bdir" -j"$jobs" LOCALVERSION=-virtme "${envs[@]}" "$target" modules)
 
+  _ks_build_tree() {
+    local source="$1" bdir="$2" label="$3" role="$4" commit="$5" branch="$6" dirty="$7"
+    local cfgcmd=(virtme-configkernel --defconfig --no-update)
+    for cfg in "${resolved_cfg[@]}"; do cfgcmd+=(--custom "$cfg"); done
+    for cfg in "${items[@]}"; do cfgcmd+=(--configitem "$cfg"); done
+    cfgcmd+=("O=$bdir" "${envs[@]}")
+    local mkcmd=(make -C "$source" "O=$bdir" -j"$jobs" LOCALVERSION=-virtme "${envs[@]}" "$target" modules)
+    if [ "$dry_run" -eq 1 ]; then
+      echo "[$role] source: $source"
+      echo "[$role] build : $bdir"
+      printf '[%s] config: (cd %q &&' "$role" "$source"; printf ' %q' "${cfgcmd[@]}"; printf ')\n'
+      printf '[%s] make  :' "$role"; printf ' %q' "${mkcmd[@]}"; printf '\n'
+      return 0
+    fi
+    mkdir -p "$bdir"
+    info "configuring $task/$label"
+    (cd "$source" && "${cfgcmd[@]}") || return 1
+    info "building $task/$label (jobs=$jobs, compiler=$compiler) -> $bdir"
+    "${mkcmd[@]}" || return 1
+    local bz=""
+    for cand in "$bdir/arch/x86/boot/bzImage" "$bdir/arch/arm64/boot/Image" "$bdir/arch/arm/boot/zImage"; do
+      [ -f "$cand" ] && { bz="$cand"; break; }
+    done
+    [ -n "$bz" ] || { echo "ks: build finished but no kernel image found under $bdir" >&2; return 1; }
+    {
+      echo "task=$task"
+      echo "variant=$label"
+      echo "role=$role"
+      echo "built=$(date -Is)"
+      echo "commit=$commit"
+      echo "branch=$branch"
+      echo "dirty=$dirty"
+      echo "build_dir=$bdir"
+      echo "kernel=$bz"
+      echo "configs=${resolved_cfg[*]:-}"
+      echo "configitems=${items[*]:-}"
+      echo "compiler=$compiler"
+      echo "jobs=$jobs"
+    } > "$KS_ART/$task/build-$label.txt"
+    info "built ($role): $bz"
+    info "meta  : $KS_ART/$task/build-$label.txt"
+  }
+
+  local head branch dirty
+  head=$(git -C "$wt" rev-parse HEAD)
+  branch=$(git -C "$wt" branch --show-current 2>/dev/null || echo detached)
+  dirty=$(git -C "$wt" status --porcelain | wc -l)
+  local bdir="$KS_BUILD/$task/$variant"
   if [ "$dry_run" -eq 1 ]; then
-    echo "source: $wt"
-    echo "build : $bdir"
-    printf 'config: (cd %q &&' "$wt"; printf ' %q' "${cfgcmd[@]}"; printf ')\n'
-    printf 'make  :'; printf ' %q' "${mkcmd[@]}"; printf '\n'
-    return 0
+    _ks_build_tree "$wt" "$bdir" "$variant" task "$head" "$branch" "$dirty"
+  else
+    _ks_build_tree "$wt" "$bdir" "$variant" task "$head" "$branch" "$dirty" || exit 1
   fi
 
-  info "configuring $task/$variant"
-  (cd "$wt" && "${cfgcmd[@]}")
-  info "building $task/$variant (jobs=$jobs, compiler=$compiler) -> $bdir"
-  "${mkcmd[@]}"
-
-  local bz=""
-  for cand in "$bdir/arch/x86/boot/bzImage" "$bdir/arch/arm64/boot/Image" "$bdir/arch/arm/boot/zImage"; do
-    [ -f "$cand" ] && { bz="$cand"; break; }
-  done
-  [ -n "$bz" ] || die "build finished but no kernel image found under $bdir"
-  {
-    echo "task=$task"
-    echo "variant=$variant"
-    echo "built=$(date -Is)"
-    echo "commit=$(git -C "$wt" rev-parse HEAD)"
-    echo "branch=$(git -C "$wt" branch --show-current 2>/dev/null || echo detached)"
-    echo "dirty=$(git -C "$wt" status --porcelain | wc -l)"
-    echo "build_dir=$bdir"
-    echo "kernel=$bz"
-    echo "configs=${resolved_cfg[*]:-}"
-    echo "configitems=${items[*]:-}"
-    echo "compiler=$compiler"
-    echo "jobs=$jobs"
-  } > "$KS_ART/$task/build-$variant.txt"
-  info "built: $bz"
-  info "meta : $KS_ART/$task/build-$variant.txt"
+  if [ "$with_base" -eq 1 ]; then
+    local mirror base_commit
+    mirror=$(task_meta "$task" mirror "")
+    if [ -z "$mirror" ]; then
+      local common; common=$(realpath "$(git -C "$wt" rev-parse --git-common-dir)")
+      mirror=$(basename "$common" .git)
+    fi
+    base_commit=$(task_meta "$task" base_commit "")
+    [ -n "$base_commit" ] || die "missing base_commit in $KS_ART/$task/meta.txt"
+    local md="$KS_MIRRORS/$mirror.git"
+    [ -d "$md" ] || die "unknown mirror: $mirror"
+    local base_short="${base_commit:0:12}"
+    local base_wt="$KS_SRC/.base/${mirror}-${base_short}"
+    local base_variant="${variant}-base"
+    local base_bdir="$KS_BUILD/$task/$base_variant"
+    if [ "$dry_run" -eq 1 ]; then
+      echo "[baseline] worktree: $base_wt (reuse or create at $base_short)"
+      _ks_build_tree "$base_wt" "$base_bdir" "$base_variant" baseline "$base_commit" detached 0
+      return 0
+    fi
+    mkdir -p "$KS_SRC/.base"
+    if [ ! -d "$base_wt" ] || [ "$(git -C "$base_wt" rev-parse HEAD 2>/dev/null || true)" != "$base_commit" ]; then
+      git --git-dir="$md" worktree remove --force "$base_wt" >/dev/null 2>&1 || rm -rf -- "$base_wt"
+      git --git-dir="$md" worktree prune
+      git --git-dir="$md" worktree add -q --detach "$base_wt" "$base_commit" >/dev/null 2>&1 ||
+        die "failed to create baseline worktree at $base_commit"
+      info "baseline source: $base_wt (created)"
+    else
+      info "baseline source: $base_wt (reuse)"
+    fi
+    _ks_build_tree "$base_wt" "$base_bdir" "$base_variant" baseline "$base_commit" detached 0 || exit 1
+  fi
 }
 
 cmd_run() {
