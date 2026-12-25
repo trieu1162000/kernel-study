@@ -1,0 +1,469 @@
+#!/usr/bin/env bash
+# ks - kernel_study workspace helper (formerly kb)
+# One bare mirror per upstream, one git worktree per task, one out-of-tree build dir per task/variant.
+set -euo pipefail
+
+SCRIPT_PATH=$(readlink -f "${BASH_SOURCE[0]}")
+SCRIPT_DIR=$(cd "$(dirname "$SCRIPT_PATH")" && pwd)
+KS_ROOT="${KS_ROOT:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+KS_SRC="$KS_ROOT/src"
+KS_BUILD="$KS_ROOT/build"
+KS_ART="$KS_ROOT/artifacts"
+KS_PATCH="$KS_ROOT/patches"
+KS_CFG="$KS_ROOT/configs"
+KS_MIRRORS="$KS_ROOT/mirrors"
+
+die() { echo "ks: error: $*" >&2; exit 1; }
+info() { echo "ks: $*"; }
+usage() {
+  cat <<'EOF'
+Usage: ks <command> [args]
+
+Workspace: ~/workspace/kernel_study (set KS_ROOT to override)
+
+Commands:
+  bases [<pattern>]                 List branches/refs in all mirrors
+  new <task> [--base <ref>] [--mirror <name>]
+                                    Create src/<task> worktree, branch task/<task>, build dir
+                                    Default: mirror=linux, base=master
+                                    Also supports: --base <mirror>:<ref>
+  status                            Show all active tasks, dirty state, build sizes
+  build <task> [options]            Build kernel into build/<task>/<variant> using vng
+      --variant <name>              Build variant directory (default: default)
+      --config <file|name>          Config fragment (repeatable; name looks in configs/)
+      --configitem K=V              Config item override (repeatable)
+      --compiler <gcc|clang>        Compiler (default: gcc)
+      --jobs <N>                    Build jobs (default: nproc)
+      --no-ccache                   Disable ccache
+      --verbose                     Informational flag (kept for compatibility)
+      --dry-run                     Show config/make commands without building
+      -- <extra args>               Reserved (currently unused)
+  run <task> [options]              Boot a built kernel with virtme-ng
+      --variant <name>              Build variant (default: default)
+      --cpus <N>                    Guest CPUs (default: 4)
+      --memory <size>               Guest memory (default: 4G)
+      --exec <cmd>                  Run command instead of interactive shell
+      --root <dir>                  Pass rootfs/chroot to vng
+      --rwdir <dir>                 Pass rwdir to vng (repeatable)
+      --disk <path>                 Attach disk to vng (repeatable)
+      --append <arg>                Add kernel cmdline argument (repeatable)
+      -- <extra args>               Extra arguments passed to vng
+  patch <task> [--base <ref>]       Export commits (and any uncommitted diff) to patches/<task>/
+  clean <task> [--variant <name>]   Delete build/<task>[/<variant>] (source worktree kept)
+  done <task> [--force]             Export patches, delete build dir and remove worktree.
+                                    Refuses dirty worktree unless --force. Branch is kept.
+  gc                                Prune worktrees and orphaned build dirs
+  where <task>                      Print source/build/artifact paths for a task
+  help                              Show this help
+
+Examples:
+  ks bases
+  ks new my-fix --base 2785060045e0
+  ks new zram-test --base android-6.18:android17-6.18
+  ks build my-fix --config debug --variant default
+  ks build my-fix --config kasan --variant kasan --configitem CONFIG_KASAN=y
+  ks run my-fix --variant default --cpus 4 --memory 4G --exec 'uname -a'
+  ks run my-fix --variant kasan --cpus 4 --memory 6G --exec 'dmesg | tail'
+  ks patch my-fix
+  ks done my-fix
+EOF
+}
+
+resolve_config() {
+  local c="$1"
+  if [ -f "$c" ]; then echo "$(realpath "$c")"; return 0; fi
+  if [ -f "$KS_CFG/$c" ]; then echo "$KS_CFG/$c"; return 0; fi
+  if [ -f "$KS_CFG/$c.config" ]; then echo "$KS_CFG/$c.config"; return 0; fi
+  return 1
+}
+
+task_wt() {
+  local task="$1"
+  [ -n "$task" ] || die "missing task name"
+  [ -d "$KS_SRC/$task" ] || die "no such task: $task (see: ks status)"
+  echo "$KS_SRC/$task"
+}
+
+task_meta() {
+  local task="$1" key="$2" def="${3:-}"
+  local f="$KS_ART/$task/meta.txt"
+  if [ -f "$f" ]; then
+    local v
+    v=$(sed -n "s/^${key}=//p" "$f" | head -1)
+    if [ -n "$v" ]; then echo "$v"; return 0; fi
+  fi
+  [ -n "$def" ] && echo "$def"
+}
+
+cmd_bases() {
+  local pat="${1:-}"
+  local m name
+  for m in "$KS_MIRRORS"/*.git; do
+    [ -d "$m" ] || continue
+    name=$(basename "$m" .git)
+    echo "== $name"
+    git --git-dir="$m" for-each-ref \
+      --sort=-committerdate \
+      --format='  %(refname:short)  %(objectname:short)  %(committerdate:short)  %(subject)' \
+      refs/heads refs/remotes |
+      (if [ -n "$pat" ]; then grep -E -- "$pat" || true; else awk 'NR<=40'; fi)
+  done
+}
+
+cmd_new() {
+  local task="" mirror="linux" base="master"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --base|--from) [ $# -ge 2 ] || die "$1 needs an argument"; base="$2"; shift 2 ;;
+      --base=*|--from=*) base="${1#*=}"; shift ;;
+      --mirror) [ $# -ge 2 ] || die "--mirror needs an argument"; mirror="$2"; shift 2 ;;
+      --mirror=*) mirror="${1#*=}"; shift ;;
+      -h|--help) usage; exit 0 ;;
+      -*) die "unknown option for new: $1" ;;
+      *) [ -z "$task" ] || die "unexpected argument: $1"; task="$1"; shift ;;
+    esac
+  done
+  [ -n "$task" ] || die "usage: ks new <task> [--base <ref>] [--mirror <name>]"
+  [[ "$task" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "invalid task name: $task"
+  if [[ "$base" == *:* ]]; then mirror="${base%%:*}"; base="${base#*:}"; fi
+  local md="$KS_MIRRORS/$mirror.git"
+  [ -d "$md" ] || die "unknown mirror: $mirror (see: ks bases)"
+  [ ! -e "$KS_SRC/$task" ] || die "src/$task already exists"
+  git --git-dir="$md" show-ref --verify --quiet "refs/heads/task/$task" && die "branch task/$task already exists"
+  local commit
+  commit=$(git --git-dir="$md" rev-parse --verify "${base}^{commit}" 2>/dev/null) || die "not found in $mirror: $base"
+  git --git-dir="$md" worktree add -q -b "task/$task" "$KS_SRC/$task" "$commit" >/dev/null 2>&1 ||
+    die "failed to create worktree"
+  mkdir -p "$KS_BUILD/$task" "$KS_ART/$task" "$KS_PATCH/$task"
+  cat > "$KS_ART/$task/meta.txt" <<EOF
+task=$task
+mirror=$mirror
+base_ref=$base
+base_commit=$commit
+created=$(date -Is)
+EOF
+  info "created task $task (branch task/$task) from $mirror:$base @ $(git -C "$KS_SRC/$task" rev-parse --short HEAD)"
+  info "source : $KS_SRC/$task"
+  info "build  : $KS_BUILD/$task (use --variant)"
+}
+
+cmd_status() {
+  local d task branch dirty bsize total_build bz
+  printf '%-26s %-30s %6s %10s %s\n' TASK BRANCH DIRTY BUILD BZIMAGE
+  for d in "$KS_SRC"/*; do
+    [ -d "$d" ] || continue
+    task=$(basename "$d")
+    branch=$(git -C "$d" branch --show-current 2>/dev/null || echo detached)
+    dirty=$(git -C "$d" status --porcelain 2>/dev/null | wc -l)
+    bsize=$(du -sh "$KS_BUILD/$task" 2>/dev/null | cut -f1 || true)
+    [ -n "$bsize" ] || bsize="-"
+    bz=$(find "$KS_BUILD/$task" -type f \( -path '*/arch/x86/boot/bzImage' -o -path '*/arch/arm64/boot/Image' \) 2>/dev/null | head -1)
+    [ -n "$bz" ] || bz="-"
+    printf '%-26s %-30s %6s %10s %s\n' "$task" "$branch" "$dirty" "$bsize" "$bz"
+  done
+  total_build=$(du -sh "$KS_BUILD" 2>/dev/null | cut -f1 || true)
+  echo
+  echo "mirrors: $(du -sh "$KS_MIRRORS" 2>/dev/null | cut -f1 || true)  builds: ${total_build:-0}  tasks: $(find "$KS_SRC" -mindepth 1 -maxdepth 1 -type d | wc -l)"
+}
+
+cmd_build() {
+  local task="" variant="default" jobs="${KB_JOBS:-$(nproc)}" compiler="gcc" no_ccache=0 dry_run=0 verbose=0
+  local configs=() items=() extra=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --variant) [ $# -ge 2 ] || die "--variant needs an argument"; variant="$2"; shift 2 ;;
+      --variant=*) variant="${1#*=}"; shift ;;
+      --config) [ $# -ge 2 ] || die "--config needs an argument"; configs+=("$2"); shift 2 ;;
+      --config=*) configs+=("${1#*=}"); shift ;;
+      --configitem) [ $# -ge 2 ] || die "--configitem needs an argument"; items+=("$2"); shift 2 ;;
+      --configitem=*) items+=("${1#*=}"); shift ;;
+      --compiler) [ $# -ge 2 ] || die "--compiler needs an argument"; compiler="$2"; shift 2 ;;
+      --compiler=*) compiler="${1#*=}"; shift ;;
+      --jobs|-j) [ $# -ge 2 ] || die "--jobs needs an argument"; jobs="$2"; shift 2 ;;
+      --jobs=*) jobs="${1#*=}"; shift ;;
+      --no-ccache) no_ccache=1; shift ;;
+      --dry-run|-n) dry_run=1; shift ;;
+      --verbose|-v) verbose=1; shift ;;
+      --) shift; extra=("$@"); break ;;
+      -h|--help) usage; exit 0 ;;
+      -*) die "unknown build option: $1" ;;
+      *) [ -z "$task" ] || die "unexpected argument: $1"; task="$1"; shift ;;
+    esac
+  done
+  [ -n "$task" ] || die "usage: ks build <task> [options]"
+  [[ "$variant" =~ ^[A-Za-z0-9._-]+$ ]] || die "invalid variant: $variant"
+  local wt; wt=$(task_wt "$task")
+  local bdir="$KS_BUILD/$task/$variant"
+  mkdir -p "$bdir"
+
+  local resolved_cfg=() cfg abs
+  for cfg in "${configs[@]}"; do
+    abs=$(resolve_config "$cfg") || die "config fragment not found: $cfg"
+    resolved_cfg+=("$abs")
+  done
+
+  local envs=()
+  if [ "$compiler" != "gcc" ] && [ "$compiler" != "clang" ]; then
+    die "--compiler must be gcc or clang"
+  fi
+  if [ "$compiler" = "clang" ]; then
+    if [ "$no_ccache" -eq 0 ] && command -v ccache >/dev/null 2>&1; then
+      envs+=("LLVM=1" "CC=ccache clang" "HOSTCC=ccache clang")
+    else
+      envs+=("LLVM=1" "CC=clang" "HOSTCC=clang")
+    fi
+  else
+    if [ "$no_ccache" -eq 0 ] && command -v ccache >/dev/null 2>&1; then
+      envs+=("CC=ccache gcc" "HOSTCC=ccache gcc")
+    else
+      envs+=("CC=gcc" "HOSTCC=gcc")
+    fi
+  fi
+
+  local cfgcmd=(virtme-configkernel --defconfig --no-update)
+  for cfg in "${resolved_cfg[@]}"; do cfgcmd+=(--custom "$cfg"); done
+  for cfg in "${items[@]}"; do cfgcmd+=(--configitem "$cfg"); done
+  cfgcmd+=("O=$bdir" "${envs[@]}")
+
+  local target="bzImage"
+  local host_arch; host_arch=$(uname -m)
+  if [ "$host_arch" = "aarch64" ] || [ "$host_arch" = "arm64" ]; then target="Image"; fi
+  local mkcmd=(make -C "$wt" "O=$bdir" -j"$jobs" LOCALVERSION=-virtme "${envs[@]}" "$target" modules)
+
+  if [ "$dry_run" -eq 1 ]; then
+    echo "source: $wt"
+    echo "build : $bdir"
+    printf 'config: (cd %q &&' "$wt"; printf ' %q' "${cfgcmd[@]}"; printf ')\n'
+    printf 'make  :'; printf ' %q' "${mkcmd[@]}"; printf '\n'
+    return 0
+  fi
+
+  info "configuring $task/$variant"
+  (cd "$wt" && "${cfgcmd[@]}")
+  info "building $task/$variant (jobs=$jobs, compiler=$compiler) -> $bdir"
+  "${mkcmd[@]}"
+
+  local bz=""
+  for cand in "$bdir/arch/x86/boot/bzImage" "$bdir/arch/arm64/boot/Image" "$bdir/arch/arm/boot/zImage"; do
+    [ -f "$cand" ] && { bz="$cand"; break; }
+  done
+  [ -n "$bz" ] || die "build finished but no kernel image found under $bdir"
+  {
+    echo "task=$task"
+    echo "variant=$variant"
+    echo "built=$(date -Is)"
+    echo "commit=$(git -C "$wt" rev-parse HEAD)"
+    echo "branch=$(git -C "$wt" branch --show-current 2>/dev/null || echo detached)"
+    echo "dirty=$(git -C "$wt" status --porcelain | wc -l)"
+    echo "build_dir=$bdir"
+    echo "kernel=$bz"
+    echo "configs=${resolved_cfg[*]:-}"
+    echo "configitems=${items[*]:-}"
+    echo "compiler=$compiler"
+    echo "jobs=$jobs"
+  } > "$KS_ART/$task/build-$variant.txt"
+  info "built: $bz"
+  info "meta : $KS_ART/$task/build-$variant.txt"
+}
+
+cmd_run() {
+  local task="" variant="default" cpus="4" memory="4G" exec_cmd="" root="" append=() rwdirs=() disks=() extra=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --variant) [ $# -ge 2 ] || die "--variant needs an argument"; variant="$2"; shift 2 ;;
+      --variant=*) variant="${1#*=}"; shift ;;
+      --cpus) [ $# -ge 2 ] || die "--cpus needs an argument"; cpus="$2"; shift 2 ;;
+      --cpus=*) cpus="${1#*=}"; shift ;;
+      --memory|-m) [ $# -ge 2 ] || die "--memory needs an argument"; memory="$2"; shift 2 ;;
+      --memory=*) memory="${1#*=}"; shift ;;
+      --exec|-e) [ $# -ge 2 ] || die "--exec needs an argument"; exec_cmd="$2"; shift 2 ;;
+      --exec=*) exec_cmd="${1#*=}"; shift ;;
+      --root) [ $# -ge 2 ] || die "--root needs an argument"; root="$2"; shift 2 ;;
+      --root=*) root="${1#*=}"; shift ;;
+      --rwdir) [ $# -ge 2 ] || die "--rwdir needs an argument"; rwdirs+=("$2"); shift 2 ;;
+      --rwdir=*) rwdirs+=("${1#*=}"); shift ;;
+      --disk) [ $# -ge 2 ] || die "--disk needs an argument"; disks+=("$2"); shift 2 ;;
+      --disk=*) disks+=("${1#*=}"); shift ;;
+      --append|-a) [ $# -ge 2 ] || die "--append needs an argument"; append+=("$2"); shift 2 ;;
+      --append=*) append+=("${1#*=}"); shift ;;
+      --) shift; extra=("$@"); break ;;
+      -h|--help) usage; exit 0 ;;
+      -*) die "unknown run option: $1" ;;
+      *) [ -z "$task" ] || die "unexpected argument: $1"; task="$1"; shift ;;
+    esac
+  done
+  [ -n "$task" ] || die "usage: ks run <task> [options]"
+  task_wt "$task" >/dev/null
+  local bdir="$KS_BUILD/$task/$variant"
+  [ -d "$bdir" ] || die "build dir not found: $bdir (run: ks build $task --variant $variant)"
+  [ "$(find "$bdir" -maxdepth 5 -type f \( -name bzImage -o -name Image -o -name zImage \) | wc -l)" -gt 0 ] ||
+    die "no kernel image in $bdir (build first)"
+  local cmd=(vng --run "$bdir" --cpus "$cpus" --memory "$memory")
+  [ -n "$exec_cmd" ] && cmd+=(--exec "$exec_cmd")
+  [ -n "$root" ] && cmd+=(--root "$root")
+  local x
+  for x in "${rwdirs[@]}"; do cmd+=(--rwdir "$x"); done
+  for x in "${disks[@]}"; do cmd+=(--disk "$x"); done
+  for x in "${append[@]}"; do cmd+=(--append "$x"); done
+  [ ${#extra[@]} -gt 0 ] && cmd+=("${extra[@]}")
+  echo "+ ${cmd[*]}" >&2
+  exec "${cmd[@]}"
+}
+
+cmd_patch() {
+  local task="" base=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --base) [ $# -ge 2 ] || die "--base needs an argument"; base="$2"; shift 2 ;;
+      --base=*) base="${1#*=}"; shift ;;
+      -h|--help) usage; exit 0 ;;
+      -*) die "unknown patch option: $1" ;;
+      *) [ -z "$task" ] || die "unexpected argument: $1"; task="$1"; shift ;;
+    esac
+  done
+  [ -n "$task" ] || die "usage: ks patch <task> [--base <ref>]"
+  local wt; wt=$(task_wt "$task")
+  local common; common=$(git -C "$wt" rev-parse --git-common-dir)
+  common=$(realpath "$common")
+  if [ -n "$base" ]; then
+    base=$(git --git-dir="$common" rev-parse --verify "${base}^{commit}" 2>/dev/null) || die "base not found: $base"
+  else
+    base=$(task_meta "$task" base_commit "")
+    if [ -z "$base" ]; then
+      base=$(git -C "$wt" rev-parse HEAD~1 2>/dev/null) || die "cannot determine base commit; pass --base <ref>"
+    fi
+  fi
+  local pdir="$KS_PATCH/$task"; mkdir -p "$pdir"
+  # Remove previously generated numbered patches only (avoid stale series)
+  find "$pdir" -maxdepth 1 -type f \( -name '*.patch' -o -name 'uncommitted.diff' -o -name 'status.txt' -o -name 'series.txt' \) -delete
+  local n=0
+  if ! git -C "$wt" diff --quiet "$base" HEAD -- 2>/dev/null; then
+    git -C "$wt" format-patch -q --binary -o "$pdir" "$base"..HEAD
+    n=$(find "$pdir" -maxdepth 1 -type f -name '*.patch' | wc -l)
+  fi
+  if ! git -C "$wt" diff --quiet HEAD -- 2>/dev/null; then
+    git -C "$wt" diff --binary HEAD > "$pdir/uncommitted.diff"
+  fi
+  git -C "$wt" status --porcelain > "$pdir/status.txt"
+  {
+    echo "task=$task"
+    echo "base=$base"
+    echo "head=$(git -C "$wt" rev-parse HEAD)"
+    echo "branch=$(git -C "$wt" branch --show-current 2>/dev/null || echo detached)"
+    echo "commits=$n"
+    echo "exported=$(date -Is)"
+  } > "$pdir/series.txt"
+  info "exported $n commit patch(es) to $pdir"
+  ls -1 "$pdir"
+}
+
+cmd_clean() {
+  local task="" variant=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --variant) [ $# -ge 2 ] || die "--variant needs an argument"; variant="$2"; shift 2 ;;
+      --variant=*) variant="${1#*=}"; shift ;;
+      -h|--help) usage; exit 0 ;;
+      -*) die "unknown clean option: $1" ;;
+      *) [ -z "$task" ] || die "unexpected argument: $1"; task="$1"; shift ;;
+    esac
+  done
+  [ -n "$task" ] || die "usage: ks clean <task> [--variant <name>]"
+  [[ "$task" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "invalid task name: $task"
+  if [ -n "$variant" ]; then
+    local d="$KS_BUILD/$task/$variant"
+    [ -e "$d" ] || die "nothing to clean: $d"
+    echo "removing $d ($(du -sh "$d" | cut -f1))"
+    rm -rf -- "$d"
+  else
+    local d="$KS_BUILD/$task"
+    [ -e "$d" ] || { info "no build dir for $task"; return 0; }
+    echo "removing $d ($(du -sh "$d" | cut -f1))"
+    rm -rf -- "$d"
+  fi
+}
+
+cmd_done() {
+  local task="" force=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --force|-f) force=1; shift ;;
+      -h|--help) usage; exit 0 ;;
+      -*) die "unknown done option: $1" ;;
+      *) [ -z "$task" ] || die "unexpected argument: $1"; task="$1"; shift ;;
+    esac
+  done
+  [ -n "$task" ] || die "usage: ks done <task> [--force]"
+  local wt; wt=$(task_wt "$task")
+  local dirty; dirty=$(git -C "$wt" status --porcelain | wc -l)
+  if [ "$dirty" -gt 0 ] && [ "$force" -ne 1 ]; then
+    die "worktree has $dirty uncommitted change(s); commit/export first or pass --force"
+  fi
+  # Export patches (best effort)
+  if [ "$dirty" -gt 0 ]; then
+    local pdir="$KS_PATCH/$task"; mkdir -p "$pdir"
+    git -C "$wt" diff --binary HEAD > "$pdir/uncommitted.diff"
+  fi
+  if git -C "$wt" rev-parse --verify -q HEAD >/dev/null && [ -n "$(task_meta "$task" base_commit "")" ]; then
+    local base; base=$(task_meta "$task" base_commit "")
+    if ! git -C "$wt" diff --quiet "$base" HEAD -- 2>/dev/null; then
+      cmd_patch "$task" >/dev/null || true
+    fi
+  fi
+  local common; common=$(realpath "$(git -C "$wt" rev-parse --git-common-dir)")
+  local branch; branch=$(git -C "$wt" branch --show-current 2>/dev/null || true)
+  if [ -e "$KS_BUILD/$task" ]; then
+    echo "removing build dir $KS_BUILD/$task ($(du -sh "$KS_BUILD/$task" | cut -f1))"
+    rm -rf -- "$KS_BUILD/$task"
+  fi
+  git --git-dir="$common" worktree remove --force "$wt"
+  info "removed worktree $task"
+  [ -n "$branch" ] && info "branch kept in mirror: $branch (use git --git-dir=$common branch -D $branch to delete)"
+  info "patches/artifacts kept under $KS_PATCH/$task and $KS_ART/$task"
+}
+
+cmd_gc() {
+  local m name
+  for m in "$KS_MIRRORS"/*.git; do
+    [ -d "$m" ] || continue
+    git --git-dir="$m" worktree prune
+  done
+  local d task
+  for d in "$KS_BUILD"/*; do
+    [ -d "$d" ] || continue
+    task=$(basename "$d")
+    if [ ! -d "$KS_SRC/$task" ]; then
+      echo "removing orphaned build dir $d ($(du -sh "$d" | cut -f1))"
+      rm -rf -- "$d"
+    fi
+  done
+  info "gc done"
+}
+
+cmd_where() {
+  local task="${1:-}"
+  [ -n "$task" ] || die "usage: ks where <task>"
+  task_wt "$task" >/dev/null
+  echo "source  : $KS_SRC/$task"
+  echo "build   : $KS_BUILD/$task"
+  echo "patches : $KS_PATCH/$task"
+  echo "meta    : $KS_ART/$task"
+  if [ -f "$KS_ART/$task/meta.txt" ]; then sed 's/^/  /' "$KS_ART/$task/meta.txt"; fi
+}
+
+cmd="${1:-help}"
+[ $# -gt 0 ] && shift
+case "$cmd" in
+  bases) cmd_bases "$@" ;;
+  new) cmd_new "$@" ;;
+  status|list) cmd_status "$@" ;;
+  build) cmd_build "$@" ;;
+  run) cmd_run "$@" ;;
+  patch) cmd_patch "$@" ;;
+  clean) cmd_clean "$@" ;;
+  done) cmd_done "$@" ;;
+  gc) cmd_gc "$@" ;;
+  where) cmd_where "$@" ;;
+  help|-h|--help) usage ;;
+  *) die "unknown command: $cmd (run: ks help)" ;;
+esac
