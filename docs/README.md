@@ -53,6 +53,12 @@ files with captions that explain the measured scope.
 See [kernel-testing.md](kernel-testing.md) for the virtme-ng build and test
 workflow, including an example boot command and runtime options.
 
+## Patch review
+
+See [review-workflow.md](review-workflow.md) for the Sashiko-style staged
+review workflow, false-positive checks, severity rubric, and fix loop used
+before sending kernel patches.
+
 ## Checks
 
 Run `make check` before committing. The checks validate Markdown links,
