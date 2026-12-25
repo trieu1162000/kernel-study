@@ -12,8 +12,10 @@ focuses on zram.
 - benchmark harnesses, kernel config fragments, and test scripts;
 - curated measurement summaries with reproducibility instructions.
 
-See the [zram study](studies/zram/README.md) for the current study entry point
-and the [documentation guide](docs/README.md) for repository conventions.
+See the [zram study](studies/zram/README.md) for the current study entry point,
+the [documentation guide](docs/README.md) for repository conventions, and
+[kernel testing with virtme-ng](docs/kernel-testing.md) for the local test
+workflow.
 
 ## Repository layout
 

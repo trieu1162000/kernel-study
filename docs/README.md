@@ -46,6 +46,11 @@ Keep figure sources and rendering intermediates outside the tracked tree when
 they are not needed to rebuild the public artifact. Commit rendered SVG or PNG
 files with captions that explain the measured scope.
 
+## Kernel testing
+
+See [kernel-testing.md](kernel-testing.md) for the virtme-ng build and test
+workflow, including an example boot command and runtime options.
+
 ## Checks
 
 Run `make check` before committing. The checks validate Markdown links,
