@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ks - kernel_study workspace helper (formerly kb)
+# ks - kernel_study workspace helper
 # One bare mirror per upstream, one git worktree per task, one out-of-tree build dir per task/variant.
 set -euo pipefail
 
@@ -33,7 +33,7 @@ Commands:
       --config <file|name>          Config fragment (repeatable; name looks in configs/)
       --configitem K=V              Config item override (repeatable)
       --compiler <gcc|clang>        Compiler (default: gcc)
-      --jobs <N>                    Build jobs (default: nproc)
+      -j, --jobs <N>                Build jobs (default: KS_JOBS or nproc)
       --no-ccache                   Disable ccache
       --verbose                     Informational flag (kept for compatibility)
       --dry-run                     Show config/make commands without building
@@ -167,7 +167,7 @@ cmd_status() {
 }
 
 cmd_build() {
-  local task="" variant="default" jobs="${KB_JOBS:-$(nproc)}" compiler="gcc" no_ccache=0 dry_run=0 verbose=0
+  local task="" variant="default" jobs="${KS_JOBS:-$(nproc)}" compiler="gcc" no_ccache=0 dry_run=0 verbose=0
   local configs=() items=() extra=()
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -180,7 +180,8 @@ cmd_build() {
       --compiler) [ $# -ge 2 ] || die "--compiler needs an argument"; compiler="$2"; shift 2 ;;
       --compiler=*) compiler="${1#*=}"; shift ;;
       --jobs|-j) [ $# -ge 2 ] || die "--jobs needs an argument"; jobs="$2"; shift 2 ;;
-      --jobs=*) jobs="${1#*=}"; shift ;;
+      --jobs=*|-j=*) jobs="${1#*=}"; shift ;;
+      -j[0-9]*) jobs="${1#-j}"; shift ;;
       --no-ccache) no_ccache=1; shift ;;
       --dry-run|-n) dry_run=1; shift ;;
       --verbose|-v) verbose=1; shift ;;
@@ -191,6 +192,7 @@ cmd_build() {
     esac
   done
   [ -n "$task" ] || die "usage: ks build <task> [options]"
+  [[ "$jobs" =~ ^[1-9][0-9]*$ ]] || die "invalid job count: $jobs"
   [[ "$variant" =~ ^[A-Za-z0-9._-]+$ ]] || die "invalid variant: $variant"
   local wt; wt=$(task_wt "$task")
   local bdir="$KS_BUILD/$task/$variant"
