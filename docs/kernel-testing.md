@@ -7,11 +7,11 @@ creating a separate root filesystem for every test.
 
 ## Requirements
 
-- Linux host with KVM (`/dev/kvm`); without KVM, `vng` falls back to TCG and
-  runs much slower;
+- Linux host with KVM (`/dev/kvm`). Without KVM, `vng` falls back to TCG and
+  runs much slower.
 - `qemu-system-x86_64` and `virtme-ng` (`vng`, `virtme-configkernel`) on
-  `PATH`;
-- kernel build dependencies and a kernel source checkout;
+  `PATH`.
+- kernel build dependencies and a kernel source checkout.
 - a writable out-of-tree build directory for the kernel.
 
 ## Build a test kernel
@@ -30,7 +30,7 @@ make -C "$KERNEL_SRC" O="$BUILD_DIR" -j"$(nproc)" bzImage modules
 ```
 
 `virtme-configkernel` enables the virtio, 9p, overlay, and console options
-required by the guest. On x86_64 the kernel targets are `bzImage modules`; on
+required by the guest. On x86_64 the kernel targets are `bzImage modules`. On
 arm64 they are `Image modules`. Use a separate build directory for each config
 variant and keep it for incremental rebuilds.
 
@@ -49,7 +49,7 @@ build configuration were booted.
 ## Runtime options
 
 - `--cpus N`, `--memory SIZE`: set guest CPU count and memory size.
-- `--exec "command"`: run one command non-interactively; omit it for an
+- `--exec "command"`: run one command non-interactively. Omit it for an
   interactive shell.
 - `--rwdir PATH`: expose a host directory read-write inside the guest.
 - `--disk PATH`: attach a disk image to the guest.
@@ -58,6 +58,6 @@ build configuration were booted.
 
 Pass the build directory (not only `arch/x86/boot/bzImage`) to `vng --run` so
 the guest can load modules produced in the same build. Avoid `--rw`, which
-exposes the host root filesystem read-write; prefer `--rwdir` for controlled
+exposes the host root filesystem read-write. Prefer `--rwdir` for controlled
 data exchange. When using `--pin`, run only one pinned guest at a time because
 multiple concurrent pinned guests are not supported.

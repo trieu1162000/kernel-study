@@ -5,7 +5,7 @@ fragment with `vng --config <file>` or merge it into a base configuration with
 `scripts/kconfig/merge_config.sh`.
 
 - `virtme.config` — virtio, 9p, overlay, vsock, and pseudo-filesystem options
-  for virtme-ng guests; `vng-configkernel` already adds most of these to its
+  for virtme-ng guests. `vng-configkernel` already adds most of these to its
   default configuration.
 - `debug.config` — debug info, BTF, ftrace, kprobes, dynamic debug, and magic
   sysrq.

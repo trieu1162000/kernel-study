@@ -20,7 +20,7 @@ studies/<topic>/
 └── results/                  # curated CSV/JSON summaries and notes
 ```
 
-Keep raw logs and large binary artifacts out of Git; commit only curated
+Keep raw logs and large binary artifacts out of Git. Commit only curated
 summaries, manifests, scripts, and concise logs needed to reproduce a result.
 
 ## Documentation rules
@@ -33,12 +33,14 @@ summaries, manifests, scripts, and concise logs needed to reproduce a result.
   of repeating caveats.
 - State evaluated kernel versions, config fragments, guest size, host CPU
   topology, and benchmark scope with every result.
-- Derive every reported number from a committed summary file; keep negative
+- Derive every reported number from a committed summary file. Keep negative
   results and measured failures.
 - Put non-public working notes, raw logs, and scratch files outside the tracked
   tree. Never commit credentials, tokens, hostnames, or absolute local paths.
 - Use descriptive, role-based names for files and scripts. Extend an existing
   cohesive document or script instead of creating versioned copies.
+- Avoid semicolon punctuation in prose. Use periods, commas, or colons to
+  connect clauses. Keep semicolons only where code syntax requires them.
 
 ## Figures
 

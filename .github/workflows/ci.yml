@@ -20,7 +20,8 @@ jobs:
         run: |
           # Pull request checkouts can point at a generated merge commit.
           # Validate the submitted branch head rather than the merge subject.
-          if git rev-parse --verify HEAD^2 >/dev/null 2>&1; then
+          if git rev-parse --verify HEAD^2 >/dev/null 2>&1
+          then
             git log -1 --format=%B HEAD^2 > /tmp/commit-msg
           else
             git log -1 --format=%B > /tmp/commit-msg
