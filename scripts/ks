@@ -53,10 +53,11 @@ Commands:
       --disk <path>                 Attach disk to vng (repeatable)
       --append <arg>                Add kernel cmdline argument (repeatable)
       -- <extra args>               Extra arguments passed to vng
+  review <task> [--base <ref>]      Print review packet, commit list, diffstat, and staged review checklist
   patch <task> [--base <ref>] [--subject-prefix <prefix>]
                                     Export commits (and any uncommitted diff) to patches/<task>/
                                     --subject-prefix passes through to git format-patch
-                                    Prints a git send-email --dry-run review command
+                                    Prints review reminder and git send-email --dry-run review command
   clean <task> [--variant <name>]   Delete build/<task>[/<variant>] (source worktree kept)
   done <task> [--force]             Export patches, delete build dir and remove worktree.
                                     Refuses dirty worktree unless --force. Branch is kept.
@@ -75,6 +76,7 @@ Examples:
   ks build my-fix --config kasan --variant kasan --configitem CONFIG_KASAN=y
   ks run my-fix --variant default --cpus 4 --memory 4G --exec 'uname -a'
   ks run my-fix --variant kasan --cpus 4 --memory 6G --exec 'dmesg | tail'
+  ks review my-fix
   ks patch my-fix
   ks patch my-fix --subject-prefix 'PATCH sched_ext/for-7.5-fixes'
   ks done my-fix
@@ -500,6 +502,59 @@ cmd_run() {
   exec "${cmd[@]}"
 }
 
+cmd_review() {
+  local task="" base=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --base) [ $# -ge 2 ] || die "--base needs an argument"; base="$2"; shift 2 ;;
+      --base=*) base="${1#*=}"; shift ;;
+      -h|--help) usage; exit 0 ;;
+      -*) die "unknown review option: $1" ;;
+      *) [ -z "$task" ] || die "unexpected argument: $1"; task="$1"; shift ;;
+    esac
+  done
+  [ -n "$task" ] || die "usage: ks review <task> [--base <ref>]"
+  local wt; wt=$(task_wt "$task")
+  local common; common=$(realpath "$(git -C "$wt" rev-parse --git-common-dir)")
+  if [ -n "$base" ]; then
+    base=$(git --git-dir="$common" rev-parse --verify "${base}^{commit}" 2>/dev/null) || die "base not found: $base"
+  else
+    base=$(task_meta "$task" base_commit "")
+    if [ -z "$base" ]; then
+      base=$(git -C "$wt" rev-parse HEAD~1 2>/dev/null) || die "cannot determine base commit. Pass --base <ref>."
+    fi
+  fi
+  local head; head=$(git -C "$wt" rev-parse HEAD)
+  echo "task    : $task"
+  echo "worktree: $wt"
+  echo "base    : $(git -C "$wt" rev-parse --short "$base") $base"
+  echo "head    : $(git -C "$wt" rev-parse --short "$head") $head"
+  echo
+  echo "Commits under review:"
+  git -C "$wt" log --oneline "$base"..HEAD
+  echo
+  echo "Diffstat:"
+  git -C "$wt" diff --stat "$base"..HEAD
+  echo
+  echo "Review workflow: $KS_ROOT/docs/review-workflow.md"
+  cat <<'EOF'
+Staged review checklist:
+  [ ] goal: architecture and design fit, conceptual correctness, UAPI/ABI impact
+  [ ] implementation: API contracts, return conventions, side effects, comments
+  [ ] execution flow: callers/callees, error unwind, loops, state machines
+  [ ] resources: ownership, refcounts, allocation/free pairing, RCU/work/timer lifetime
+  [ ] locking: shared data, lock context, ordering, race timelines
+  [ ] security: bounds, input validation, TOCTOU, lifetime, threat-model boundary
+  [ ] performance: hot-path callers, struct layout, fan-out, IPIs/barriers, complexity
+  [ ] hardware: register, DMA, barrier, and state-machine constraints
+  [ ] false-positive filter: concrete path, subsystem invariants, lifecycle serialization
+  [ ] severity and report: consequence, threat boundary, preconditions, concise evidence
+
+Apply valid fixes in this task, rebuild and re-test, amend the commit, then rerun
+ks patch. Do not send email without explicit user approval.
+EOF
+}
+
 cmd_patch() {
   local task="" base="" subject_prefix=""
   while [ $# -gt 0 ]; do
@@ -554,6 +609,12 @@ cmd_patch() {
   local patch_files=()
   mapfile -t patch_files < <(find "$pdir" -maxdepth 1 -type f -name '*.patch' | sort)
   if [ "${#patch_files[@]}" -gt 0 ]; then
+    echo
+    echo "================================================================================"
+    echo "REVIEW REQUIRED BEFORE SENDING"
+    echo "Read $KS_ROOT/docs/review-workflow.md and run: ks review $task"
+    echo "Apply valid fixes in this task, rebuild and re-test, amend the commit, then rerun ks patch."
+    echo "================================================================================"
     echo
     echo "Review the patch series before sending (dry-run only):"
     echo "  cd $wt"
@@ -672,6 +733,7 @@ case "$cmd" in
   bases) cmd_bases "$@" ;;
   new) cmd_new "$@" ;;
   rebase) cmd_rebase "$@" ;;
+  review) cmd_review "$@" ;;
   status|list) cmd_status "$@" ;;
   build) cmd_build "$@" ;;
   run) cmd_run "$@" ;;
