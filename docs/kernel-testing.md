@@ -79,12 +79,23 @@ guest:
 
 ```bash
 ks scx status
-ks scx build scx_lavd --src <workspace>
+ks scx rebase --src <workspace>
+ks scx build scx_lavd --src <workspace> --with-base
+ks scx test scx_lavd --src <workspace> --base --kernel <task> --variant repro
 ks scx test scx_lavd --src <workspace> --kernel <task> --variant repro \
     --cpus 4 --memory 2G --sched-args '--balanced --stats 1' \
     --workload 'stress-ng --cpu 4 --timeout 3s'
 ks scx run scx_lavd --src <workspace> --kernel <task> --script bench.sh
 ```
+
+`ks scx rebase` (alias `sync`) fetches the upstream branch (defaulting to
+`upstream/main`, then `origin/main`) and rebases the current branch. Pass
+`--autostash` to preserve tracked changes, `--no-fetch` for local refs, or
+`--reset` to hard-reset. `ks scx build --with-base` builds the baseline commit
+(defaulting to `merge-base` with `upstream/main`) into
+`build/scx/<workspace>-base` before building the current tree, reusing the same
+Cargo target cache. Pass `--base` to `ks scx test` or `ks scx run` to execute
+the saved baseline binary.
 
 `ks scx test` waits for `/sys/kernel/sched_ext/state` to report `enabled`, runs
 the workload, stops the scheduler with PID-scoped `SIGTERM`, and checks that
