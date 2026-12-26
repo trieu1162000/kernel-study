@@ -23,11 +23,21 @@ Build and test sched_ext userspace schedulers against kernels managed by ks.
 
 Commands:
   status                            List scx Cargo workspaces and built binaries
+  rebase, sync [options]            Fetch upstream branch and rebase current scx branch
+      --src <path|name>             Cargo workspace path or name under studies/sched_ext/scx/
+      --base <ref>                  Target ref (default: <remote>/main)
+      --remote <name>               Remote to fetch (default: upstream, else origin)
+      --no-fetch                    Use local refs only without fetching
+      --autostash                   Preserve tracked uncommitted changes across rebase/reset
+      --reset                       Hard-reset current branch to target ref instead of rebasing
+      -n, --dry-run                 Print fetch and rebase/reset commands without running
   build <sched> [options] [-- ...]  Build a scheduler crate with cargo
       --src <path|name>             Cargo workspace path or name under studies/sched_ext/scx/
       --profile <name>              Cargo profile: release (default), debug, or custom
       --target-dir <dir>            Override CARGO_TARGET_DIR
       --in-tree                     Build into <src>/target instead of build/scx/<name>
+      --with-base                   Also build baseline into build/scx/<name>-base
+      --base <ref>                  Baseline ref for --with-base (default: merge-base w/ upstream/main)
       -j, --jobs <N>                Cargo build jobs
       --dry-run, -n                 Print cargo command without building
   test <sched> --kernel <task> [options] [-- <sched args>]
@@ -35,6 +45,7 @@ Commands:
       --variant <name>              Kernel build variant (default: default)
       --src <path|name>             Cargo workspace path or name
       --bin <path>                  Explicit scheduler binary path
+      --base                        Use baseline binary from build/scx/<name>-base
       --profile <name>              Binary profile subdir (default: release)
       --target-dir <dir>            Target dir to locate binary
       --cpus <N>                    Guest CPUs (default: 4)
@@ -50,6 +61,7 @@ Commands:
       --variant <name>              Kernel build variant (default: default)
       --src <path|name>             Cargo workspace path or name
       --bin <path>                  Explicit scheduler binary path
+      --base                        Use baseline binary from build/scx/<name>-base
       --profile <name>              Binary profile subdir (default: release)
       --target-dir <dir>            Target dir to locate binary
       --cpus <N>                    Guest CPUs (default: 4)
@@ -67,7 +79,9 @@ Environment:
 
 Examples:
   ks scx status
-  ks scx build scx_lavd --src <workspace>
+  ks scx rebase --src <workspace>
+  ks scx build scx_lavd --src <workspace> --with-base
+  ks scx test scx_lavd --src <workspace> --base --kernel <task> --variant repro
   ks scx test scx_lavd --src <workspace> --kernel <task> --variant repro \
     --cpus 4 --memory 2G --sched-args '--balanced --stats 1' \
     --workload 'stress-ng --cpu 4 --timeout 3s'
@@ -144,6 +158,98 @@ resolve_bin() {
   die "binary not found for $sched ($cand). Build first with: ks scx build $sched --src $(basename "$src")"
 }
 
+resolve_scx_base_ref() {
+  local src="$1" explicit_base="$2" explicit_remote="$3"
+  SCX_FETCH_REMOTE=""
+  SCX_FETCH_BRANCH=""
+  SCX_TARGET_REF=""
+
+  local default_remote="$explicit_remote"
+  if [ -n "$default_remote" ]; then
+    git -C "$src" remote | grep -qx "$default_remote" || die "unknown git remote in $src: $default_remote"
+  elif git -C "$src" remote | grep -qx "upstream"; then
+    default_remote="upstream"
+  elif git -C "$src" remote | grep -qx "origin"; then
+    default_remote="origin"
+  fi
+
+  if [ -z "$explicit_base" ]; then
+    [ -n "$default_remote" ] || die "no upstream or origin remote found in $src (pass --base <ref>)"
+    SCX_FETCH_REMOTE="$default_remote"
+    SCX_FETCH_BRANCH="main"
+    SCX_TARGET_REF="$default_remote/main"
+    return 0
+  fi
+
+  if [[ "$explicit_base" =~ ^refs/remotes/([^/]+)/(.+)$ ]]; then
+    SCX_FETCH_REMOTE="${BASH_REMATCH[1]}"
+    SCX_FETCH_BRANCH="${BASH_REMATCH[2]}"
+    SCX_TARGET_REF="$SCX_FETCH_REMOTE/$SCX_FETCH_BRANCH"
+  elif [[ "$explicit_base" =~ ^refs/heads/(.+)$ ]]; then
+    [ -n "$default_remote" ] || die "no remote found for $explicit_base (pass --remote <name>)"
+    SCX_FETCH_REMOTE="$default_remote"
+    SCX_FETCH_BRANCH="${BASH_REMATCH[1]}"
+    SCX_TARGET_REF="$SCX_FETCH_REMOTE/$SCX_FETCH_BRANCH"
+  elif [[ "$explicit_base" =~ ^([^/]+)/(.+)$ ]]; then
+    local cand_remote="${BASH_REMATCH[1]}"
+    local cand_branch="${BASH_REMATCH[2]}"
+    if git -C "$src" remote | grep -qx "$cand_remote"; then
+      SCX_FETCH_REMOTE="$cand_remote"
+      SCX_FETCH_BRANCH="$cand_branch"
+      SCX_TARGET_REF="$cand_remote/$cand_branch"
+    else
+      SCX_TARGET_REF="$explicit_base"
+    fi
+  elif [[ ! "$explicit_base" =~ ^[0-9a-fA-F]{7,40}$ ]] && [[ "$explicit_base" != *"~"* ]] && [[ "$explicit_base" != *"^"* ]]; then
+    [ -n "$default_remote" ] || die "no remote found for branch $explicit_base (pass --remote <name>)"
+    SCX_FETCH_REMOTE="$default_remote"
+    SCX_FETCH_BRANCH="$explicit_base"
+    SCX_TARGET_REF="$default_remote/$explicit_base"
+  else
+    SCX_TARGET_REF="$explicit_base"
+  fi
+}
+
+resolve_build_base_commit() {
+  local src="$1" explicit_base="$2"
+  SCX_BASE_REF=""
+  SCX_BASE_COMMIT=""
+  if [ -n "$explicit_base" ]; then
+    SCX_BASE_REF="$explicit_base"
+    SCX_BASE_COMMIT=$(git -C "$src" rev-parse --verify "${explicit_base}^{commit}" 2>/dev/null) ||
+      die "base ref not found in $src: $explicit_base"
+    return 0
+  fi
+  local ref commit
+  for ref in upstream/main origin/main main; do
+    if git -C "$src" rev-parse --verify "${ref}^{commit}" >/dev/null 2>&1; then
+      commit=$(git -C "$src" merge-base HEAD "$ref" 2>/dev/null || true)
+      if [ -n "$commit" ]; then
+        SCX_BASE_REF="$ref"
+        SCX_BASE_COMMIT="$commit"
+        return 0
+      fi
+    fi
+  done
+  if commit=$(git -C "$src" rev-parse --verify "HEAD~1^{commit}" 2>/dev/null); then
+    SCX_BASE_REF="HEAD~1"
+    SCX_BASE_COMMIT="$commit"
+    return 0
+  fi
+  die "cannot determine baseline commit in $src (pass --base <ref>)"
+}
+
+resolve_base_bin() {
+  local sched="$1" src="$2" profile="$3"
+  local sub; sub=$(profile_subdir "$profile")
+  local base_bin="$KS_BUILD_SCX/$(basename "$src")-base/$sub/$sched"
+  if [ -x "$base_bin" ]; then
+    realpath "$base_bin"
+    return 0
+  fi
+  die "baseline binary not found for $sched ($base_bin). Build first with: ks scx build $sched --src $(basename "$src") --with-base"
+}
+
 emit_kconfig_fallback() {
   local kcfg="$1"
   cat <<EOF
@@ -205,8 +311,111 @@ cmd_status() {
   fi
 }
 
+cmd_rebase() {
+  local src_spec="" explicit_base="" explicit_remote="" fetch=1 autostash=0 reset=0 dry_run=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --src) [ $# -ge 2 ] || die "--src needs an argument"; src_spec="$2"; shift 2 ;;
+      --src=*) src_spec="${1#*=}"; shift ;;
+      --base) [ $# -ge 2 ] || die "--base needs an argument"; explicit_base="$2"; shift 2 ;;
+      --base=*) explicit_base="${1#*=}"; shift ;;
+      --remote) [ $# -ge 2 ] || die "--remote needs an argument"; explicit_remote="$2"; shift 2 ;;
+      --remote=*) explicit_remote="${1#*=}"; shift ;;
+      --no-fetch) fetch=0; shift ;;
+      --fetch) fetch=1; shift ;;
+      --autostash) autostash=1; shift ;;
+      --reset) reset=1; shift ;;
+      -n|--dry-run) dry_run=1; shift ;;
+      -h|--help) usage; exit 0 ;;
+      -*) die "unknown rebase option: $1" ;;
+      *) die "unexpected argument for rebase: $1" ;;
+    esac
+  done
+
+  local src; src=$(resolve_scx_src "$src_spec")
+  git -C "$src" rev-parse --git-dir >/dev/null 2>&1 || die "not a git repository: $src"
+  local branch
+  branch=$(git -C "$src" branch --show-current 2>/dev/null || true)
+  [ -n "$branch" ] || die "cannot rebase detached HEAD in $src (switch to a branch first)"
+
+  resolve_scx_base_ref "$src" "$explicit_base" "$explicit_remote"
+
+  local dirty=0
+  [ -n "$(git -C "$src" status --porcelain --untracked-files=no)" ] && dirty=1
+  if [ "$dirty" -eq 1 ] && [ "$autostash" -eq 0 ] && [ "$dry_run" -eq 0 ]; then
+    die "tracked uncommitted changes in $src. Commit them or pass --autostash."
+  fi
+
+  local fetch_spec=""
+  if [ -n "$SCX_FETCH_REMOTE" ]; then
+    fetch_spec="refs/heads/$SCX_FETCH_BRANCH:refs/remotes/$SCX_FETCH_REMOTE/$SCX_FETCH_BRANCH"
+  fi
+
+  if [ "$dry_run" -eq 1 ]; then
+    echo "src    : $src"
+    echo "branch : $branch"
+    if [ "$fetch" -eq 1 ] && [ -n "$SCX_FETCH_REMOTE" ]; then
+      echo "fetch  : git -C $src fetch --no-tags $SCX_FETCH_REMOTE $fetch_spec"
+    else
+      echo "fetch  : (skipped)"
+    fi
+    if [ "$reset" -eq 1 ]; then
+      echo "action : git -C $src reset --hard $SCX_TARGET_REF (autostash=$autostash)"
+    elif [ "$autostash" -eq 1 ]; then
+      echo "action : git -C $src rebase --autostash $SCX_TARGET_REF"
+    else
+      echo "action : git -C $src rebase $SCX_TARGET_REF"
+    fi
+    return 0
+  fi
+
+  if [ "$fetch" -eq 1 ] && [ -n "$SCX_FETCH_REMOTE" ]; then
+    info "fetching $SCX_FETCH_REMOTE/$SCX_FETCH_BRANCH in $(basename "$src")..."
+    git -C "$src" fetch --no-tags "$SCX_FETCH_REMOTE" "$fetch_spec" ||
+      die "fetch failed for $SCX_FETCH_REMOTE/$SCX_FETCH_BRANCH (pass --no-fetch to use local refs)"
+  fi
+
+  local new_commit
+  new_commit=$(git -C "$src" rev-parse --verify "${SCX_TARGET_REF}^{commit}" 2>/dev/null) ||
+    die "ref not found in $src: $SCX_TARGET_REF"
+
+  local old_head new_short
+  old_head=$(git -C "$src" rev-parse --short HEAD)
+  new_short=$(git -C "$src" rev-parse --short "$new_commit")
+  info "moving $branch ($old_head) onto $SCX_TARGET_REF ($new_short)"
+
+  if [ "$reset" -eq 1 ]; then
+    local stash_made=0
+    if [ "$dirty" -eq 1 ]; then
+      git -C "$src" stash push -m "ks scx rebase autostash" >/dev/null ||
+        die "failed to stash tracked changes"
+      stash_made=1
+    fi
+    git -C "$src" reset --hard "$new_commit" >/dev/null
+    if [ "$stash_made" -eq 1 ]; then
+      if ! git -C "$src" stash pop >/dev/null 2>&1; then
+        echo "ks scx: warning: autostash pop conflicted; stash kept (git -C $src stash list)" >&2
+      fi
+    fi
+  else
+    local rebase_cmd=(git -C "$src" rebase)
+    [ "$autostash" -eq 1 ] && rebase_cmd+=(--autostash)
+    rebase_cmd+=("$new_commit")
+    if ! "${rebase_cmd[@]}"; then
+      echo "ks scx: rebase stopped. Resolve conflicts in $src, then run git -C $src rebase --continue (or --abort)." >&2
+      exit 1
+    fi
+  fi
+
+  local head_short ahead
+  head_short=$(git -C "$src" rev-parse --short HEAD)
+  ahead=$(git -C "$src" rev-list --count "${SCX_TARGET_REF}..HEAD")
+  info "done: $branch @ $head_short ($ahead commit(s) ahead of $SCX_TARGET_REF)"
+}
+
 cmd_build() {
   local sched="" src_spec="" profile="release" target_dir_arg="" in_tree=0 jobs="" dry_run=0
+  local with_base=0 explicit_base=""
   local extra=()
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -217,6 +426,9 @@ cmd_build() {
       --target-dir) [ $# -ge 2 ] || die "--target-dir needs an argument"; target_dir_arg="$2"; shift 2 ;;
       --target-dir=*) target_dir_arg="${1#*=}"; shift ;;
       --in-tree) in_tree=1; shift ;;
+      --with-base) with_base=1; shift ;;
+      --base) [ $# -ge 2 ] || die "--base needs an argument"; explicit_base="$2"; shift 2 ;;
+      --base=*) explicit_base="${1#*=}"; shift ;;
       -j|--jobs) [ $# -ge 2 ] || die "$1 needs an argument"; jobs="$2"; shift 2 ;;
       --jobs=*|-j=*) jobs="${1#*=}"; shift ;;
       -j[0-9]*) jobs="${1#-j}"; shift ;;
@@ -232,15 +444,70 @@ cmd_build() {
 
   local src; src=$(resolve_scx_src "$src_spec")
   local target_dir; target_dir=$(resolve_target_dir "$src" "$target_dir_arg" "$in_tree")
-  local cmd=(cargo build --manifest-path "$src/Cargo.toml" -p "$sched")
+  local sub; sub=$(profile_subdir "$profile")
+  local base_dir="$KS_BUILD_SCX/$(basename "$src")-base"
+  local cargo_flags=(-p "$sched")
   case "$profile" in
-    release) cmd+=(--release) ;;
+    release) cargo_flags+=(--release) ;;
     debug|dev) ;;
-    *) cmd+=(--profile "$profile") ;;
+    *) cargo_flags+=(--profile "$profile") ;;
   esac
-  [ -n "$jobs" ] && cmd+=(-j "$jobs")
-  [ "${#extra[@]}" -gt 0 ] && cmd+=("${extra[@]}")
+  [ -n "$jobs" ] && cargo_flags+=(-j "$jobs")
+  [ "${#extra[@]}" -gt 0 ] && cargo_flags+=("${extra[@]}")
 
+  if [ "$with_base" -eq 1 ]; then
+    git -C "$src" rev-parse --git-dir >/dev/null 2>&1 || die "--with-base requires a git repository: $src"
+    resolve_build_base_commit "$src" "$explicit_base"
+    local base_short="${SCX_BASE_COMMIT:0:12}"
+    if [ "$dry_run" -eq 1 ]; then
+      echo "[baseline] src       : $src @ $SCX_BASE_REF ($base_short)"
+      echo "[baseline] worktree  : <tmp>/ks-scx-base-XXXXXX (detached)"
+      printf '[baseline] command   : CARGO_TARGET_DIR=%q cargo build --manifest-path <tmp_wt>/Cargo.toml' "$target_dir"
+      printf ' %q' "${cargo_flags[@]}"
+      echo
+      echo "[baseline] output    : $base_dir/$sub/$sched"
+      echo "[current]  src       : $src"
+      echo "[current]  target_dir: $target_dir"
+      printf '[current]  command   : CARGO_TARGET_DIR=%q cargo build --manifest-path %q' "$target_dir" "$src/Cargo.toml"
+      printf ' %q' "${cargo_flags[@]}"
+      echo
+      return 0
+    fi
+
+    mkdir -p "$target_dir" "$KS_TMP"
+    local tmp_wt
+    tmp_wt=$(mktemp -d "$KS_TMP/ks-scx-base-XXXXXX")
+    rmdir "$tmp_wt"
+    local src_q tmp_wt_q
+    src_q=$(printf '%q' "$src")
+    tmp_wt_q=$(printf '%q' "$tmp_wt")
+    trap "git -C $src_q worktree remove --force $tmp_wt_q >/dev/null 2>&1 || rm -rf -- $tmp_wt_q" EXIT
+
+    info "creating baseline worktree at $SCX_BASE_REF ($base_short)"
+    git -C "$src" worktree add -q --detach "$tmp_wt" "$SCX_BASE_COMMIT" ||
+      die "failed to create baseline worktree at $SCX_BASE_COMMIT"
+
+    info "building baseline $sched (profile=$profile, target_dir=$target_dir)"
+    CARGO_TARGET_DIR="$target_dir" cargo build --manifest-path "$tmp_wt/Cargo.toml" "${cargo_flags[@]}"
+
+    local built_base="$target_dir/$sub/$sched"
+    [ -x "$built_base" ] || die "baseline build finished but binary not found at $built_base"
+    mkdir -p "$base_dir/$sub"
+    cp "$built_base" "$base_dir/$sub/$sched"
+    cat > "$base_dir/meta.txt" <<EOF
+src=$src
+sched=$sched
+profile=$profile
+base_ref=$SCX_BASE_REF
+base_commit=$SCX_BASE_COMMIT
+built=$(date -Is)
+EOF
+    git -C "$src" worktree remove --force "$tmp_wt" >/dev/null 2>&1 || rm -rf -- "$tmp_wt"
+    trap - EXIT
+    info "built (baseline): $base_dir/$sub/$sched ($(du -sh "$base_dir/$sub/$sched" | cut -f1))"
+  fi
+
+  local cmd=(cargo build --manifest-path "$src/Cargo.toml" "${cargo_flags[@]}")
   if [ "$dry_run" -eq 1 ]; then
     echo "src       : $src"
     echo "target_dir: $target_dir"
@@ -254,16 +521,16 @@ cmd_build() {
   info "building $sched (profile=$profile, target_dir=$target_dir)"
   CARGO_TARGET_DIR="$target_dir" "${cmd[@]}"
 
-  local bin="$target_dir/$(profile_subdir "$profile")/$sched"
+  local bin="$target_dir/$sub/$sched"
   if [ -x "$bin" ]; then
-    info "built: $bin ($(du -sh "$bin" | cut -f1))"
+    info "built (current): $bin ($(du -sh "$bin" | cut -f1))"
   else
     info "cargo build finished; expected binary not found at $bin"
   fi
 }
 
 cmd_test() {
-  local sched="" kernel="" variant="default" src_spec="" explicit_bin="" profile="release" target_dir_arg=""
+  local sched="" kernel="" variant="default" src_spec="" explicit_bin="" use_base=0 profile="release" target_dir_arg=""
   local cpus="4" memory="4G" sched_args="" workload="" duration="3" ready_timeout="20"
   local rwdirs=() appends=() extra_sched_args=()
   while [ $# -gt 0 ]; do
@@ -276,6 +543,7 @@ cmd_test() {
       --src=*) src_spec="${1#*=}"; shift ;;
       --bin) [ $# -ge 2 ] || die "--bin needs an argument"; explicit_bin="$2"; shift 2 ;;
       --bin=*) explicit_bin="${1#*=}"; shift ;;
+      --base) use_base=1; shift ;;
       --profile) [ $# -ge 2 ] || die "--profile needs an argument"; profile="$2"; shift 2 ;;
       --profile=*) profile="${1#*=}"; shift ;;
       --target-dir) [ $# -ge 2 ] || die "--target-dir needs an argument"; target_dir_arg="$2"; shift 2 ;;
@@ -304,12 +572,18 @@ cmd_test() {
   done
   [ -n "$sched" ] || die "usage: ks scx test <sched> --kernel <task> [options]"
   [ -n "$kernel" ] || die "missing --kernel <task>"
+  if [ "$use_base" -eq 1 ] && [ -n "$explicit_bin" ]; then
+    die "use either --base or --bin, not both"
+  fi
   [[ "$duration" =~ ^[0-9]+([.][0-9]+)?$ ]] || die "invalid duration: $duration"
   [[ "$ready_timeout" =~ ^[1-9][0-9]*$ ]] || die "invalid ready-timeout: $ready_timeout"
 
   local src="" target_dir="" bin=""
   if [ -n "$explicit_bin" ]; then
     bin=$(resolve_bin "$sched" "" "$profile" "" "$explicit_bin")
+  elif [ "$use_base" -eq 1 ]; then
+    src=$(resolve_scx_src "$src_spec")
+    bin=$(resolve_base_bin "$sched" "$src" "$profile")
   else
     src=$(resolve_scx_src "$src_spec")
     target_dir=$(resolve_target_dir "$src" "$target_dir_arg" 0)
@@ -439,7 +713,7 @@ EOF
 }
 
 cmd_run() {
-  local sched="" kernel="" variant="default" src_spec="" explicit_bin="" profile="release" target_dir_arg=""
+  local sched="" kernel="" variant="default" src_spec="" explicit_bin="" use_base=0 profile="release" target_dir_arg=""
   local cpus="4" memory="4G" script_file="" exec_cmd=""
   local rwdirs=() appends=()
   while [ $# -gt 0 ]; do
@@ -452,6 +726,7 @@ cmd_run() {
       --src=*) src_spec="${1#*=}"; shift ;;
       --bin) [ $# -ge 2 ] || die "--bin needs an argument"; explicit_bin="$2"; shift 2 ;;
       --bin=*) explicit_bin="${1#*=}"; shift ;;
+      --base) use_base=1; shift ;;
       --profile) [ $# -ge 2 ] || die "--profile needs an argument"; profile="$2"; shift 2 ;;
       --profile=*) profile="${1#*=}"; shift ;;
       --target-dir) [ $# -ge 2 ] || die "--target-dir needs an argument"; target_dir_arg="$2"; shift 2 ;;
@@ -475,6 +750,9 @@ cmd_run() {
   done
   [ -n "$sched" ] || die "usage: ks scx run <sched> --kernel <task> (--script <file> | --exec <cmd>)"
   [ -n "$kernel" ] || die "missing --kernel <task>"
+  if [ "$use_base" -eq 1 ] && [ -n "$explicit_bin" ]; then
+    die "use either --base or --bin, not both"
+  fi
   if [ -n "$script_file" ] && [ -n "$exec_cmd" ]; then
     die "use either --script or --exec, not both"
   fi
@@ -489,6 +767,9 @@ cmd_run() {
   local src="" target_dir="" bin=""
   if [ -n "$explicit_bin" ]; then
     bin=$(resolve_bin "$sched" "" "$profile" "" "$explicit_bin")
+  elif [ "$use_base" -eq 1 ]; then
+    src=$(resolve_scx_src "$src_spec")
+    bin=$(resolve_base_bin "$sched" "$src" "$profile")
   else
     src=$(resolve_scx_src "$src_spec")
     target_dir=$(resolve_target_dir "$src" "$target_dir_arg" 0)
@@ -548,15 +829,26 @@ cmd_clean() {
   fi
   local src; src=$(resolve_scx_src "$src_spec")
   local target="$KS_BUILD_SCX/$(basename "$src")"
-  [ -d "$target" ] || { info "nothing to clean: $target"; return 0; }
-  echo "removing $target ($(du -sh "$target" | cut -f1))"
-  rm -rf -- "$target"
+  local base_target="$KS_BUILD_SCX/$(basename "$src")-base"
+  local removed=0
+  if [ -d "$target" ]; then
+    echo "removing $target ($(du -sh "$target" | cut -f1))"
+    rm -rf -- "$target"
+    removed=1
+  fi
+  if [ -d "$base_target" ]; then
+    echo "removing $base_target ($(du -sh "$base_target" | cut -f1))"
+    rm -rf -- "$base_target"
+    removed=1
+  fi
+  [ "$removed" -eq 1 ] || info "nothing to clean: $target"
 }
 
 cmd="${1:-help}"
 [ $# -gt 0 ] && shift
 case "$cmd" in
   status|list) cmd_status "$@" ;;
+  rebase|sync) cmd_rebase "$@" ;;
   build) cmd_build "$@" ;;
   test) cmd_test "$@" ;;
   run) cmd_run "$@" ;;
