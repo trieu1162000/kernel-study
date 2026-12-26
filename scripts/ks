@@ -50,6 +50,7 @@ Commands:
       --cpus <N>                    Guest CPUs (default: 4)
       --memory <size>               Guest memory (default: 4G)
       --exec <cmd>                  Run command instead of interactive shell
+      --exec-file <script>          Run a script file inside the guest via bash
       --root <dir>                  Pass rootfs/chroot to vng
       --rwdir <dir>                 Pass rwdir to vng (repeatable)
       --disk <path>                 Attach disk to vng (repeatable)
@@ -64,6 +65,7 @@ Commands:
   done <task> [--force]             Export patches, delete build dir and remove worktree.
                                     Refuses dirty worktree unless --force. Branch is kept.
   gc                                Prune worktrees and orphaned build dirs
+  scx <subcmd> [args]               Build and test scx userspace schedulers (see: ks scx help)
   where <task>                      Print source/build/artifact paths for a task
   help                              Show this help
 
@@ -508,7 +510,7 @@ cmd_build() {
 }
 
 cmd_run() {
-  local task="" variant="default" cpus="4" memory="4G" exec_cmd="" root="" append=() rwdirs=() disks=() extra=()
+  local task="" variant="default" cpus="4" memory="4G" exec_cmd="" exec_file="" root="" append=() rwdirs=() disks=() extra=()
   while [ $# -gt 0 ]; do
     case "$1" in
       --variant) [ $# -ge 2 ] || die "--variant needs an argument"; variant="$2"; shift 2 ;;
@@ -519,6 +521,8 @@ cmd_run() {
       --memory=*) memory="${1#*=}"; shift ;;
       --exec|-e) [ $# -ge 2 ] || die "--exec needs an argument"; exec_cmd="$2"; shift 2 ;;
       --exec=*) exec_cmd="${1#*=}"; shift ;;
+      --exec-file) [ $# -ge 2 ] || die "--exec-file needs an argument"; exec_file="$2"; shift 2 ;;
+      --exec-file=*) exec_file="${1#*=}"; shift ;;
       --root) [ $# -ge 2 ] || die "--root needs an argument"; root="$2"; shift 2 ;;
       --root=*) root="${1#*=}"; shift ;;
       --rwdir) [ $# -ge 2 ] || die "--rwdir needs an argument"; rwdirs+=("$2"); shift 2 ;;
@@ -534,6 +538,13 @@ cmd_run() {
     esac
   done
   [ -n "$task" ] || die "usage: ks run <task> [options]"
+  if [ -n "$exec_cmd" ] && [ -n "$exec_file" ]; then
+    die "use either --exec or --exec-file, not both"
+  fi
+  if [ -n "$exec_file" ]; then
+    [ -f "$exec_file" ] || die "exec file not found: $exec_file"
+    exec_cmd="bash $(printf '%q' "$(realpath "$exec_file")")"
+  fi
   task_wt "$task" >/dev/null
   local bdir="$KS_BUILD/$task/$variant"
   [ -d "$bdir" ] || die "build dir not found: $bdir (run: ks build $task --variant $variant)"
@@ -790,6 +801,7 @@ case "$cmd" in
   clean) cmd_clean "$@" ;;
   done) cmd_done "$@" ;;
   gc) cmd_gc "$@" ;;
+  scx) exec "$SCRIPT_DIR/ks-scx" "$@" ;;
   where) cmd_where "$@" ;;
   help|-h|--help) usage ;;
   *) die "unknown command: $cmd (run: ks help)" ;;

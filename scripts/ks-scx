@@ -1,0 +1,566 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# ks-scx - build and test sched_ext (scx) userspace schedulers with virtme-ng.
+set -euo pipefail
+
+SCRIPT_PATH=$(readlink -f "${BASH_SOURCE[0]}")
+SCRIPT_DIR=$(cd "$(dirname "$SCRIPT_PATH")" && pwd)
+KS_ROOT="${KS_ROOT:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+KS_BUILD_SCX="$KS_ROOT/build/scx"
+KS_BUILD_KERNEL="$KS_ROOT/build"
+KS_SCX_STUDIES="$KS_ROOT/studies/sched_ext/scx"
+KS_TMP="$KS_ROOT/tmp"
+
+die() { echo "ks scx: error: $*" >&2; exit 1; }
+info() { echo "ks scx: $*"; }
+
+usage() {
+  cat <<'EOF'
+Usage: ks scx <command> [args]
+
+Build and test sched_ext userspace schedulers against kernels managed by ks.
+
+Commands:
+  status                            List scx Cargo workspaces and built binaries
+  build <sched> [options] [-- ...]  Build a scheduler crate with cargo
+      --src <path|name>             Cargo workspace path or name under studies/sched_ext/scx/
+      --profile <name>              Cargo profile: release (default), debug, or custom
+      --target-dir <dir>            Override CARGO_TARGET_DIR
+      --in-tree                     Build into <src>/target instead of build/scx/<name>
+      -j, --jobs <N>                Cargo build jobs
+      --dry-run, -n                 Print cargo command without building
+  test <sched> --kernel <task> [options] [-- <sched args>]
+                                    Boot kernel task, enable <sched>, run workload, verify clean exit
+      --variant <name>              Kernel build variant (default: default)
+      --src <path|name>             Cargo workspace path or name
+      --bin <path>                  Explicit scheduler binary path
+      --profile <name>              Binary profile subdir (default: release)
+      --target-dir <dir>            Target dir to locate binary
+      --cpus <N>                    Guest CPUs (default: 4)
+      --memory <size>               Guest memory (default: 4G)
+      --sched-args <str>            Extra flags string passed to the scheduler
+      --workload <cmd>              Command run while the scheduler is enabled
+      --duration <sec>              Sleep duration when --workload is omitted (default: 3)
+      --ready-timeout <sec>         Seconds to wait for sched_ext state=enabled (default: 20)
+      --rwdir <dir>                 Pass rwdir to vng (repeatable)
+      --append <arg>                Add kernel cmdline argument (repeatable)
+  run <sched> --kernel <task> [options]
+                                    Run a script or command in a guest with SCX_BIN exported
+      --variant <name>              Kernel build variant (default: default)
+      --src <path|name>             Cargo workspace path or name
+      --bin <path>                  Explicit scheduler binary path
+      --profile <name>              Binary profile subdir (default: release)
+      --target-dir <dir>            Target dir to locate binary
+      --cpus <N>                    Guest CPUs (default: 4)
+      --memory <size>               Guest memory (default: 4G)
+      --script <file>               Script file executed inside the guest
+      --exec <cmd>                  Command executed inside the guest
+      --rwdir <dir>                 Pass rwdir to vng (repeatable)
+      --append <arg>                Add kernel cmdline argument (repeatable)
+  clean [--src <path|name>] [--all] Delete out-of-tree build/scx directory
+  help                              Show this help
+
+Environment:
+  KS_SCX_SRC                        Default Cargo workspace path or name
+  KS_SCX_TARGET_DIR                 Default out-of-tree CARGO_TARGET_DIR
+
+Examples:
+  ks scx status
+  ks scx build scx_lavd --src <workspace>
+  ks scx test scx_lavd --src <workspace> --kernel <task> --variant repro \
+    --cpus 4 --memory 2G --sched-args '--balanced --stats 1' \
+    --workload 'stress-ng --cpu 4 --timeout 3s'
+  ks scx run scx_lavd --src <workspace> --kernel <task> --script bench.sh
+EOF
+}
+
+resolve_scx_src() {
+  local spec="${1:-${KS_SCX_SRC:-}}"
+  if [ -n "$spec" ]; then
+    if [ -d "$spec" ] && [ -f "$spec/Cargo.toml" ]; then
+      realpath "$spec"
+      return 0
+    fi
+    if [ -d "$KS_SCX_STUDIES/$spec" ] && [ -f "$KS_SCX_STUDIES/$spec/Cargo.toml" ]; then
+      realpath "$KS_SCX_STUDIES/$spec"
+      return 0
+    fi
+    die "scx Cargo workspace not found: $spec"
+  fi
+  local found=() d
+  if [ -d "$KS_SCX_STUDIES" ]; then
+    for d in "$KS_SCX_STUDIES"/*; do
+      [ -d "$d" ] && [ -f "$d/Cargo.toml" ] && found+=("$(realpath "$d")")
+    done
+  fi
+  if [ "${#found[@]}" -eq 1 ]; then
+    echo "${found[0]}"
+    return 0
+  fi
+  die "missing --src <path|name> (found ${#found[@]} workspaces under studies/sched_ext/scx/)"
+}
+
+resolve_target_dir() {
+  local src="$1" explicit="$2" in_tree="$3"
+  if [ -n "$explicit" ]; then
+    realpath -m "$explicit"
+  elif [ "$in_tree" -eq 1 ]; then
+    echo "$src/target"
+  elif [ -n "${KS_SCX_TARGET_DIR:-}" ]; then
+    realpath -m "$KS_SCX_TARGET_DIR"
+  else
+    echo "$KS_BUILD_SCX/$(basename "$src")"
+  fi
+}
+
+profile_subdir() {
+  local p="$1"
+  case "$p" in
+    dev|debug) echo "debug" ;;
+    *) echo "$p" ;;
+  esac
+}
+
+resolve_bin() {
+  local sched="$1" src="$2" profile="$3" target_dir="$4" explicit_bin="$5"
+  if [ -n "$explicit_bin" ]; then
+    [ -x "$explicit_bin" ] || die "binary not executable: $explicit_bin"
+    realpath "$explicit_bin"
+    return 0
+  fi
+  local sub; sub=$(profile_subdir "$profile")
+  local cand="$target_dir/$sub/$sched"
+  if [ -x "$cand" ]; then
+    realpath "$cand"
+    return 0
+  fi
+  local fallback="$src/target/$sub/$sched"
+  if [ "$fallback" != "$cand" ] && [ -x "$fallback" ]; then
+    info "using in-tree binary fallback: $fallback" >&2
+    realpath "$fallback"
+    return 0
+  fi
+  die "binary not found for $sched ($cand). Build first with: ks scx build $sched --src $(basename "$src")"
+}
+
+emit_kconfig_fallback() {
+  local kcfg="$1"
+  cat <<EOF
+KCFG=$(printf '%q' "$kcfg")
+KREL="\$(uname -r)"
+if [ ! -e /proc/config.gz ] && [ ! -f "/boot/config-\$KREL" ] && [ -f "\$KCFG" ]; then
+  echo "ks scx: warning: /proc/config.gz and /boot/config-\$KREL missing; rebuild kernel with --config scx" >&2
+  echo "ks scx: info: installing guest-ephemeral Kconfig at /boot/config-\$KREL" >&2
+  if ! cp "\$KCFG" "/boot/config-\$KREL" 2>/dev/null; then
+    mount -t tmpfs tmpfs /boot
+    cp "\$KCFG" "/boot/config-\$KREL"
+  fi
+fi
+EOF
+}
+
+cmd_status() {
+  printf '%-22s %-28s %6s %10s %10s\n' WORKSPACE BRANCH DIRTY IN_TREE OUT_OF_TREE
+  local d name branch dirty intree outtree t
+  if [ -d "$KS_SCX_STUDIES" ]; then
+    for d in "$KS_SCX_STUDIES"/*; do
+      [ -d "$d" ] && [ -f "$d/Cargo.toml" ] || continue
+      name=$(basename "$d")
+      if git -C "$d" rev-parse --git-dir >/dev/null 2>&1; then
+        branch=$(git -C "$d" branch --show-current 2>/dev/null || echo detached)
+        dirty=$(git -C "$d" status --porcelain 2>/dev/null | wc -l)
+      else
+        branch="-"
+        dirty="0"
+      fi
+      intree="-"
+      local tdirs=()
+      for t in "$d"/target "$d"/target-*; do
+        [ -d "$t" ] && tdirs+=("$t")
+      done
+      if [ "${#tdirs[@]}" -gt 0 ]; then
+        intree=$(du -shc "${tdirs[@]}" 2>/dev/null | tail -1 | cut -f1 || echo "-")
+      fi
+      outtree="-"
+      if [ -d "$KS_BUILD_SCX/$name" ]; then
+        outtree=$(du -sh "$KS_BUILD_SCX/$name" 2>/dev/null | cut -f1 || echo "-")
+      fi
+      printf '%-22s %-28s %6s %10s %10s\n' "$name" "$branch" "$dirty" "$intree" "$outtree"
+    done
+  fi
+  echo
+  echo "Out-of-tree binaries ($KS_BUILD_SCX):"
+  local bins=()
+  if [ -d "$KS_BUILD_SCX" ]; then
+    mapfile -t bins < <(find "$KS_BUILD_SCX" -maxdepth 3 -type f -executable -name 'scx_*' 2>/dev/null | sort)
+  fi
+  if [ "${#bins[@]}" -eq 0 ]; then
+    echo "  (none)"
+  else
+    local b
+    for b in "${bins[@]}"; do
+      printf '  %s  (%s)\n' "$b" "$(du -sh "$b" 2>/dev/null | cut -f1)"
+    done
+  fi
+}
+
+cmd_build() {
+  local sched="" src_spec="" profile="release" target_dir_arg="" in_tree=0 jobs="" dry_run=0
+  local extra=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --src) [ $# -ge 2 ] || die "--src needs an argument"; src_spec="$2"; shift 2 ;;
+      --src=*) src_spec="${1#*=}"; shift ;;
+      --profile) [ $# -ge 2 ] || die "--profile needs an argument"; profile="$2"; shift 2 ;;
+      --profile=*) profile="${1#*=}"; shift ;;
+      --target-dir) [ $# -ge 2 ] || die "--target-dir needs an argument"; target_dir_arg="$2"; shift 2 ;;
+      --target-dir=*) target_dir_arg="${1#*=}"; shift ;;
+      --in-tree) in_tree=1; shift ;;
+      -j|--jobs) [ $# -ge 2 ] || die "$1 needs an argument"; jobs="$2"; shift 2 ;;
+      --jobs=*|-j=*) jobs="${1#*=}"; shift ;;
+      -j[0-9]*) jobs="${1#-j}"; shift ;;
+      -n|--dry-run) dry_run=1; shift ;;
+      --) shift; extra=("$@"); break ;;
+      -h|--help) usage; exit 0 ;;
+      -*) die "unknown build option: $1" ;;
+      *) [ -z "$sched" ] || die "unexpected argument: $1"; sched="$1"; shift ;;
+    esac
+  done
+  [ -n "$sched" ] || die "usage: ks scx build <sched> [--src <path|name>] [options]"
+  [ -z "$jobs" ] || [[ "$jobs" =~ ^[1-9][0-9]*$ ]] || die "invalid job count: $jobs"
+
+  local src; src=$(resolve_scx_src "$src_spec")
+  local target_dir; target_dir=$(resolve_target_dir "$src" "$target_dir_arg" "$in_tree")
+  local cmd=(cargo build --manifest-path "$src/Cargo.toml" -p "$sched")
+  case "$profile" in
+    release) cmd+=(--release) ;;
+    debug|dev) ;;
+    *) cmd+=(--profile "$profile") ;;
+  esac
+  [ -n "$jobs" ] && cmd+=(-j "$jobs")
+  [ "${#extra[@]}" -gt 0 ] && cmd+=("${extra[@]}")
+
+  if [ "$dry_run" -eq 1 ]; then
+    echo "src       : $src"
+    echo "target_dir: $target_dir"
+    printf 'command   : CARGO_TARGET_DIR=%q' "$target_dir"
+    printf ' %q' "${cmd[@]}"
+    echo
+    return 0
+  fi
+
+  mkdir -p "$target_dir"
+  info "building $sched (profile=$profile, target_dir=$target_dir)"
+  CARGO_TARGET_DIR="$target_dir" "${cmd[@]}"
+
+  local bin="$target_dir/$(profile_subdir "$profile")/$sched"
+  if [ -x "$bin" ]; then
+    info "built: $bin ($(du -sh "$bin" | cut -f1))"
+  else
+    info "cargo build finished; expected binary not found at $bin"
+  fi
+}
+
+cmd_test() {
+  local sched="" kernel="" variant="default" src_spec="" explicit_bin="" profile="release" target_dir_arg=""
+  local cpus="4" memory="4G" sched_args="" workload="" duration="3" ready_timeout="20"
+  local rwdirs=() appends=() extra_sched_args=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --kernel) [ $# -ge 2 ] || die "--kernel needs an argument"; kernel="$2"; shift 2 ;;
+      --kernel=*) kernel="${1#*=}"; shift ;;
+      --variant) [ $# -ge 2 ] || die "--variant needs an argument"; variant="$2"; shift 2 ;;
+      --variant=*) variant="${1#*=}"; shift ;;
+      --src) [ $# -ge 2 ] || die "--src needs an argument"; src_spec="$2"; shift 2 ;;
+      --src=*) src_spec="${1#*=}"; shift ;;
+      --bin) [ $# -ge 2 ] || die "--bin needs an argument"; explicit_bin="$2"; shift 2 ;;
+      --bin=*) explicit_bin="${1#*=}"; shift ;;
+      --profile) [ $# -ge 2 ] || die "--profile needs an argument"; profile="$2"; shift 2 ;;
+      --profile=*) profile="${1#*=}"; shift ;;
+      --target-dir) [ $# -ge 2 ] || die "--target-dir needs an argument"; target_dir_arg="$2"; shift 2 ;;
+      --target-dir=*) target_dir_arg="${1#*=}"; shift ;;
+      --cpus) [ $# -ge 2 ] || die "--cpus needs an argument"; cpus="$2"; shift 2 ;;
+      --cpus=*) cpus="${1#*=}"; shift ;;
+      -m|--memory) [ $# -ge 2 ] || die "$1 needs an argument"; memory="$2"; shift 2 ;;
+      --memory=*) memory="${1#*=}"; shift ;;
+      --sched-args) [ $# -ge 2 ] || die "--sched-args needs an argument"; sched_args="$2"; shift 2 ;;
+      --sched-args=*) sched_args="${1#*=}"; shift ;;
+      --workload) [ $# -ge 2 ] || die "--workload needs an argument"; workload="$2"; shift 2 ;;
+      --workload=*) workload="${1#*=}"; shift ;;
+      --duration) [ $# -ge 2 ] || die "--duration needs an argument"; duration="$2"; shift 2 ;;
+      --duration=*) duration="${1#*=}"; shift ;;
+      --ready-timeout) [ $# -ge 2 ] || die "--ready-timeout needs an argument"; ready_timeout="$2"; shift 2 ;;
+      --ready-timeout=*) ready_timeout="${1#*=}"; shift ;;
+      --rwdir) [ $# -ge 2 ] || die "--rwdir needs an argument"; rwdirs+=("$2"); shift 2 ;;
+      --rwdir=*) rwdirs+=("${1#*=}"); shift ;;
+      -a|--append) [ $# -ge 2 ] || die "$1 needs an argument"; appends+=("$2"); shift 2 ;;
+      --append=*) appends+=("${1#*=}"); shift ;;
+      --) shift; extra_sched_args=("$@"); break ;;
+      -h|--help) usage; exit 0 ;;
+      -*) die "unknown test option: $1" ;;
+      *) [ -z "$sched" ] || die "unexpected argument: $1"; sched="$1"; shift ;;
+    esac
+  done
+  [ -n "$sched" ] || die "usage: ks scx test <sched> --kernel <task> [options]"
+  [ -n "$kernel" ] || die "missing --kernel <task>"
+  [[ "$duration" =~ ^[0-9]+([.][0-9]+)?$ ]] || die "invalid duration: $duration"
+  [[ "$ready_timeout" =~ ^[1-9][0-9]*$ ]] || die "invalid ready-timeout: $ready_timeout"
+
+  local src="" target_dir="" bin=""
+  if [ -n "$explicit_bin" ]; then
+    bin=$(resolve_bin "$sched" "" "$profile" "" "$explicit_bin")
+  else
+    src=$(resolve_scx_src "$src_spec")
+    target_dir=$(resolve_target_dir "$src" "$target_dir_arg" 0)
+    bin=$(resolve_bin "$sched" "$src" "$profile" "$target_dir" "")
+  fi
+
+  local kcfg="$KS_BUILD_KERNEL/$kernel/$variant/.config"
+  mkdir -p "$KS_TMP"
+  local wrapper
+  wrapper=$(mktemp "$KS_TMP/ks-scx-test-XXXXXX.sh")
+  local wrapper_q
+  wrapper_q=$(printf '%q' "$wrapper")
+  trap "rm -f $wrapper_q" EXIT
+
+  {
+    echo '#!/usr/bin/env bash'
+    echo 'set -u'
+    emit_kconfig_fallback "$kcfg"
+    echo "SCX_BIN=$(printf '%q' "$bin")"
+    echo "SCX_SCHED=$(printf '%q' "$sched")"
+    echo "READY_TIMEOUT=$(printf '%q' "$ready_timeout")"
+    echo "DURATION=$(printf '%q' "$duration")"
+    echo "WORKLOAD=$(printf '%q' "$workload")"
+    echo "SCHED_ARGS_STR=$(printf '%q' "$sched_args")"
+    if [ "${#extra_sched_args[@]}" -gt 0 ]; then
+      printf 'EXTRA_ARGS=('
+      printf '%q ' "${extra_sched_args[@]}"
+      echo ')'
+    else
+      echo 'EXTRA_ARGS=()'
+    fi
+    cat <<'EOF'
+LOG=$(mktemp)
+SCX_PID=""
+stop_sched() {
+  if [ -n "$SCX_PID" ] && kill -0 "$SCX_PID" 2>/dev/null; then
+    kill -TERM "$SCX_PID" 2>/dev/null || true
+    for _ in $(seq 1 10); do
+      kill -0 "$SCX_PID" 2>/dev/null || break
+      sleep 0.5
+    done
+    if kill -0 "$SCX_PID" 2>/dev/null; then
+      kill -KILL "$SCX_PID" 2>/dev/null || true
+    fi
+    wait "$SCX_PID" 2>/dev/null || true
+  fi
+}
+trap 'stop_sched; rm -f "$LOG"' EXIT
+
+echo "ks scx: kernel=$(uname -r) bin=$SCX_BIN"
+if [ ! -e /sys/kernel/sched_ext/state ]; then
+  echo "ks scx: error: /sys/kernel/sched_ext/state missing (CONFIG_SCHED_CLASS_EXT disabled?)" >&2
+  exit 1
+fi
+
+ARGS=()
+if [ -n "$SCHED_ARGS_STR" ]; then
+  read -r -a ARGS <<< "$SCHED_ARGS_STR"
+fi
+ARGS+=("${EXTRA_ARGS[@]}")
+
+"$SCX_BIN" "${ARGS[@]}" > "$LOG" 2>&1 &
+SCX_PID=$!
+
+ENABLED=0
+MAX_POLLS=$((READY_TIMEOUT * 2))
+for _ in $(seq 1 "$MAX_POLLS"); do
+  state=$(cat /sys/kernel/sched_ext/state 2>/dev/null || echo unknown)
+  if [ "$state" = "enabled" ]; then
+    ENABLED=1
+    break
+  fi
+  if ! kill -0 "$SCX_PID" 2>/dev/null; then
+    echo "ks scx: error: $SCX_SCHED exited before enabling" >&2
+    cat "$LOG"
+    exit 1
+  fi
+  sleep 0.5
+done
+
+if [ "$ENABLED" -ne 1 ]; then
+  echo "ks scx: error: timed out waiting for sched_ext state=enabled after ${READY_TIMEOUT}s" >&2
+  cat "$LOG"
+  exit 1
+fi
+
+ops=$(cat /sys/kernel/sched_ext/root/ops 2>/dev/null || echo unknown)
+echo "ks scx: state=enabled ops=$ops pid=$SCX_PID"
+
+WORKLOAD_RC=0
+if [ -n "$WORKLOAD" ]; then
+  echo "ks scx: running workload: $WORKLOAD"
+  bash -c "$WORKLOAD"
+  WORKLOAD_RC=$?
+  echo "ks scx: workload exit=$WORKLOAD_RC"
+else
+  sleep "$DURATION"
+fi
+
+stop_sched
+SCX_PID=""
+post_state=$(cat /sys/kernel/sched_ext/state 2>/dev/null || echo unknown)
+echo "ks scx: post_state=$post_state"
+echo "--- scheduler log (tail) ---"
+tail -n 20 "$LOG"
+echo "--- dmesg sched_ext ---"
+dmesg | grep -i sched_ext | tail -n 10 || true
+
+if [ "$post_state" != "disabled" ]; then
+  echo "ks scx: error: sched_ext did not return to disabled (state=$post_state)" >&2
+  exit 1
+fi
+exit "$WORKLOAD_RC"
+EOF
+  } > "$wrapper"
+  chmod +x "$wrapper"
+
+  local rcmd=("$KS_ROOT/scripts/ks" run "$kernel" --variant "$variant" --cpus "$cpus" --memory "$memory" --exec-file "$wrapper")
+  local x
+  for x in "${rwdirs[@]}"; do rcmd+=(--rwdir "$x"); done
+  for x in "${appends[@]}"; do rcmd+=(--append "$x"); done
+  "${rcmd[@]}"
+  local rc=$?
+  rm -f "$wrapper"
+  trap - EXIT
+  return "$rc"
+}
+
+cmd_run() {
+  local sched="" kernel="" variant="default" src_spec="" explicit_bin="" profile="release" target_dir_arg=""
+  local cpus="4" memory="4G" script_file="" exec_cmd=""
+  local rwdirs=() appends=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --kernel) [ $# -ge 2 ] || die "--kernel needs an argument"; kernel="$2"; shift 2 ;;
+      --kernel=*) kernel="${1#*=}"; shift ;;
+      --variant) [ $# -ge 2 ] || die "--variant needs an argument"; variant="$2"; shift 2 ;;
+      --variant=*) variant="${1#*=}"; shift ;;
+      --src) [ $# -ge 2 ] || die "--src needs an argument"; src_spec="$2"; shift 2 ;;
+      --src=*) src_spec="${1#*=}"; shift ;;
+      --bin) [ $# -ge 2 ] || die "--bin needs an argument"; explicit_bin="$2"; shift 2 ;;
+      --bin=*) explicit_bin="${1#*=}"; shift ;;
+      --profile) [ $# -ge 2 ] || die "--profile needs an argument"; profile="$2"; shift 2 ;;
+      --profile=*) profile="${1#*=}"; shift ;;
+      --target-dir) [ $# -ge 2 ] || die "--target-dir needs an argument"; target_dir_arg="$2"; shift 2 ;;
+      --target-dir=*) target_dir_arg="${1#*=}"; shift ;;
+      --cpus) [ $# -ge 2 ] || die "--cpus needs an argument"; cpus="$2"; shift 2 ;;
+      --cpus=*) cpus="${1#*=}"; shift ;;
+      -m|--memory) [ $# -ge 2 ] || die "$1 needs an argument"; memory="$2"; shift 2 ;;
+      --memory=*) memory="${1#*=}"; shift ;;
+      --script) [ $# -ge 2 ] || die "--script needs an argument"; script_file="$2"; shift 2 ;;
+      --script=*) script_file="${1#*=}"; shift ;;
+      -e|--exec) [ $# -ge 2 ] || die "$1 needs an argument"; exec_cmd="$2"; shift 2 ;;
+      --exec=*) exec_cmd="${1#*=}"; shift ;;
+      --rwdir) [ $# -ge 2 ] || die "--rwdir needs an argument"; rwdirs+=("$2"); shift 2 ;;
+      --rwdir=*) rwdirs+=("${1#*=}"); shift ;;
+      -a|--append) [ $# -ge 2 ] || die "$1 needs an argument"; appends+=("$2"); shift 2 ;;
+      --append=*) appends+=("${1#*=}"); shift ;;
+      -h|--help) usage; exit 0 ;;
+      -*) die "unknown run option: $1" ;;
+      *) [ -z "$sched" ] || die "unexpected argument: $1"; sched="$1"; shift ;;
+    esac
+  done
+  [ -n "$sched" ] || die "usage: ks scx run <sched> --kernel <task> (--script <file> | --exec <cmd>)"
+  [ -n "$kernel" ] || die "missing --kernel <task>"
+  if [ -n "$script_file" ] && [ -n "$exec_cmd" ]; then
+    die "use either --script or --exec, not both"
+  fi
+  if [ -z "$script_file" ] && [ -z "$exec_cmd" ]; then
+    die "missing --script <file> or --exec <cmd>"
+  fi
+  if [ -n "$script_file" ]; then
+    [ -f "$script_file" ] || die "script file not found: $script_file"
+    script_file=$(realpath "$script_file")
+  fi
+
+  local src="" target_dir="" bin=""
+  if [ -n "$explicit_bin" ]; then
+    bin=$(resolve_bin "$sched" "" "$profile" "" "$explicit_bin")
+  else
+    src=$(resolve_scx_src "$src_spec")
+    target_dir=$(resolve_target_dir "$src" "$target_dir_arg" 0)
+    bin=$(resolve_bin "$sched" "$src" "$profile" "$target_dir" "")
+  fi
+
+  local kcfg="$KS_BUILD_KERNEL/$kernel/$variant/.config"
+  mkdir -p "$KS_TMP"
+  local wrapper
+  wrapper=$(mktemp "$KS_TMP/ks-scx-run-XXXXXX.sh")
+  local wrapper_q
+  wrapper_q=$(printf '%q' "$wrapper")
+  trap "rm -f $wrapper_q" EXIT
+
+  {
+    echo '#!/usr/bin/env bash'
+    echo 'set -euo pipefail'
+    emit_kconfig_fallback "$kcfg"
+    echo "export SCX_BIN=$(printf '%q' "$bin")"
+    echo "export SCX_SCHED=$(printf '%q' "$sched")"
+    echo "export SCX_KERNEL_CONFIG=$(printf '%q' "$kcfg")"
+    if [ -n "$script_file" ]; then
+      echo "exec bash $(printf '%q' "$script_file")"
+    else
+      echo "exec bash -c $(printf '%q' "$exec_cmd")"
+    fi
+  } > "$wrapper"
+  chmod +x "$wrapper"
+
+  local rcmd=("$KS_ROOT/scripts/ks" run "$kernel" --variant "$variant" --cpus "$cpus" --memory "$memory" --exec-file "$wrapper")
+  local x
+  for x in "${rwdirs[@]}"; do rcmd+=(--rwdir "$x"); done
+  for x in "${appends[@]}"; do rcmd+=(--append "$x"); done
+  "${rcmd[@]}"
+  local rc=$?
+  rm -f "$wrapper"
+  trap - EXIT
+  return "$rc"
+}
+
+cmd_clean() {
+  local src_spec="" all=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --src) [ $# -ge 2 ] || die "--src needs an argument"; src_spec="$2"; shift 2 ;;
+      --src=*) src_spec="${1#*=}"; shift ;;
+      --all) all=1; shift ;;
+      -h|--help) usage; exit 0 ;;
+      *) die "unknown clean option: $1" ;;
+    esac
+  done
+  if [ "$all" -eq 1 ]; then
+    [ -d "$KS_BUILD_SCX" ] || { info "nothing to clean: $KS_BUILD_SCX"; return 0; }
+    echo "removing $KS_BUILD_SCX ($(du -sh "$KS_BUILD_SCX" | cut -f1))"
+    rm -rf -- "$KS_BUILD_SCX"
+    return 0
+  fi
+  local src; src=$(resolve_scx_src "$src_spec")
+  local target="$KS_BUILD_SCX/$(basename "$src")"
+  [ -d "$target" ] || { info "nothing to clean: $target"; return 0; }
+  echo "removing $target ($(du -sh "$target" | cut -f1))"
+  rm -rf -- "$target"
+}
+
+cmd="${1:-help}"
+[ $# -gt 0 ] && shift
+case "$cmd" in
+  status|list) cmd_status "$@" ;;
+  build) cmd_build "$@" ;;
+  test) cmd_test "$@" ;;
+  run) cmd_run "$@" ;;
+  clean) cmd_clean "$@" ;;
+  help|-h|--help) usage ;;
+  *) die "unknown command: $cmd (run: ks scx help)" ;;
+esac
