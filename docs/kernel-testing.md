@@ -61,3 +61,33 @@ the guest can load modules produced in the same build. Avoid `--rw`, which
 exposes the host root filesystem read-write. Prefer `--rwdir` for controlled
 data exchange. When using `--pin`, run only one pinned guest at a time because
 multiple concurrent pinned guests are not supported.
+
+## Testing sched_ext schedulers
+
+Use `configs/scx.config` when building a kernel for `sched_ext` and userspace
+`scx` schedulers. It enables `CONFIG_SCHED_CLASS_EXT`, BPF/BTF,
+`CONFIG_KALLSYMS_ALL`, cgroup scheduling, ftrace/kprobes, `schedutil`, and
+`CONFIG_IKCONFIG_PROC`. `CONFIG_IKCONFIG` and `CONFIG_IKCONFIG_PROC` expose
+`/proc/config.gz` so `libbpf` can resolve BPF `__kconfig` externs (such as
+`CONFIG_NO_HZ_IDLE` in `scx_lavd`) without failing load with `-EINVAL`.
+Combine `configs/scx.config` with `configs/lockdep.config` or
+`configs/kasan.config` when debugging locking or memory lifetimes.
+
+The local `ks scx` helper (`scripts/ks-scx`) builds Rust `scx` workspaces
+out-of-tree under `build/scx/<workspace>` and tests them inside a `virtme-ng`
+guest:
+
+```bash
+ks scx status
+ks scx build scx_lavd --src <workspace>
+ks scx test scx_lavd --src <workspace> --kernel <task> --variant repro \
+    --cpus 4 --memory 2G --sched-args '--balanced --stats 1' \
+    --workload 'stress-ng --cpu 4 --timeout 3s'
+ks scx run scx_lavd --src <workspace> --kernel <task> --script bench.sh
+```
+
+`ks scx test` waits for `/sys/kernel/sched_ext/state` to report `enabled`, runs
+the workload, stops the scheduler with PID-scoped `SIGTERM`, and checks that
+`sched_ext` returns to `disabled`. For multi-line guest commands, pass
+`ks run --exec-file <script>` or `ks scx run --script <script>` because
+`vng --exec` rejects command strings containing newlines.
