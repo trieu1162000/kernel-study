@@ -13,5 +13,8 @@ fragment with `vng --config <file>` or merge it into a base configuration with
 - `kcsan.config` — KCSAN strict mode.
 - `lockdep.config` — lockdep and atomic-sleep checks.
 - `bpf.config` — BPF syscall, JIT, tracing, and BTF options.
+- `scx.config` — `sched_ext`, BPF/BTF, kallsyms, cgroup scheduling,
+  ftrace/kprobes, `schedutil`, and `/proc/config.gz` (`IKCONFIG`) for `scx`
+  schedulers.
 - `zram.config` — zram, zsmalloc, multi-compression, all zram compression
   backends, writeback, and memory tracking.
