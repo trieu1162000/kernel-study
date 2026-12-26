@@ -34,9 +34,8 @@ Commands:
   build <sched> [options] [-- ...]  Build a scheduler crate with cargo
       --src <path|name>             Cargo workspace path or name under studies/sched_ext/scx/
       --profile <name>              Cargo profile: release (default), debug, or custom
-      --target-dir <dir>            Override CARGO_TARGET_DIR
-      --in-tree                     Build into <src>/target instead of build/scx/<name>
-      --with-base                   Also build baseline into build/scx/<name>-base
+      --target-dir <dir>            Override CARGO_TARGET_DIR (default: <src>/target)
+      --with-base                   Also build baseline commit as <sched>-base
       --base <ref>                  Baseline ref for --with-base (default: merge-base w/ upstream/main)
       -j, --jobs <N>                Cargo build jobs
       --dry-run, -n                 Print cargo command without building
@@ -45,9 +44,8 @@ Commands:
       --variant <name>              Kernel build variant (default: default)
       --src <path|name>             Cargo workspace path or name
       --bin <path>                  Explicit scheduler binary path
-      --base                        Use baseline binary from build/scx/<name>-base
+      --base                        Use staged <sched>-base binary
       --profile <name>              Binary profile subdir (default: release)
-      --target-dir <dir>            Target dir to locate binary
       --cpus <N>                    Guest CPUs (default: 4)
       --memory <size>               Guest memory (default: 4G)
       --sched-args <str>            Extra flags string passed to the scheduler
@@ -61,25 +59,29 @@ Commands:
       --variant <name>              Kernel build variant (default: default)
       --src <path|name>             Cargo workspace path or name
       --bin <path>                  Explicit scheduler binary path
-      --base                        Use baseline binary from build/scx/<name>-base
+      --base                        Use staged <sched>-base binary
       --profile <name>              Binary profile subdir (default: release)
-      --target-dir <dir>            Target dir to locate binary
       --cpus <N>                    Guest CPUs (default: 4)
       --memory <size>               Guest memory (default: 4G)
       --script <file>               Script file executed inside the guest
       --exec <cmd>                  Command executed inside the guest
       --rwdir <dir>                 Pass rwdir to vng (repeatable)
       --append <arg>                Add kernel cmdline argument (repeatable)
-  clean [--src <path|name>] [--all] Delete out-of-tree build/scx directory
+  clean [--src <path|name>] [--all] Delete staged binaries under build/scx/
   help                              Show this help
+
+Staged binaries:
+  build/scx/<workspace>/<profile>/<sched>-patched
+  build/scx/<workspace>/<profile>/<sched>-base
 
 Environment:
   KS_SCX_SRC                        Default Cargo workspace path or name
-  KS_SCX_TARGET_DIR                 Default out-of-tree CARGO_TARGET_DIR
+  KS_SCX_TARGET_DIR                 Default CARGO_TARGET_DIR (default: <src>/target)
 
 Examples:
   ks scx status
   ks scx rebase --src <workspace>
+  ks scx build scx_lavd --src <workspace>
   ks scx build scx_lavd --src <workspace> --with-base
   ks scx test scx_lavd --src <workspace> --base --kernel <task> --variant repro
   ks scx test scx_lavd --src <workspace> --kernel <task> --variant repro \
@@ -116,15 +118,13 @@ resolve_scx_src() {
 }
 
 resolve_target_dir() {
-  local src="$1" explicit="$2" in_tree="$3"
+  local src="$1" explicit="$2"
   if [ -n "$explicit" ]; then
     realpath -m "$explicit"
-  elif [ "$in_tree" -eq 1 ]; then
-    echo "$src/target"
   elif [ -n "${KS_SCX_TARGET_DIR:-}" ]; then
     realpath -m "$KS_SCX_TARGET_DIR"
   else
-    echo "$KS_BUILD_SCX/$(basename "$src")"
+    echo "$src/target"
   fi
 }
 
@@ -136,26 +136,66 @@ profile_subdir() {
   esac
 }
 
+staged_dir() {
+  local src="$1" profile="$2"
+  local sub; sub=$(profile_subdir "$profile")
+  echo "$KS_BUILD_SCX/$(basename "$src")/$sub"
+}
+
+staged_bin() {
+  local src="$1" profile="$2" sched="$3" role="$4"
+  echo "$(staged_dir "$src" "$profile")/${sched}-${role}"
+}
+
+write_bin_meta() {
+  local bin_path="$1" src="$2" sched="$3" role="$4" profile="$5" ref_label="$6" commit="$7" dirty="$8"
+  cat > "${bin_path}.meta" <<EOF
+src=$src
+sched=$sched
+role=$role
+profile=$profile
+ref=$ref_label
+commit=$commit
+dirty=$dirty
+built=$(date -Is)
+EOF
+}
+
+invalidate_build_scripts() {
+  local target_dir="$1" sub="$2" sched="$3"
+  local fp_dir="$target_dir/$sub/.fingerprint"
+  local b_dir="$target_dir/$sub/build"
+  local c d
+  for c in "$sched" scx_arena scx_bpf_compat scx_cargo scx_userspace_arena scx_utils; do
+    for d in "$fp_dir/${c}-"*; do
+      [ -d "$d" ] || continue
+      rm -f "$d"/run-build-script-*
+    done
+    for d in "$b_dir/${c}-"*; do
+      [ -d "$d" ] || continue
+      rm -f "$d/invoked.timestamp" "$d/output"
+    done
+  done
+}
+
 resolve_bin() {
-  local sched="$1" src="$2" profile="$3" target_dir="$4" explicit_bin="$5"
+  local sched="$1" src="$2" profile="$3" role="$4" explicit_bin="$5"
   if [ -n "$explicit_bin" ]; then
     [ -x "$explicit_bin" ] || die "binary not executable: $explicit_bin"
     realpath "$explicit_bin"
     return 0
   fi
-  local sub; sub=$(profile_subdir "$profile")
-  local cand="$target_dir/$sub/$sched"
+  local cand
+  cand=$(staged_bin "$src" "$profile" "$sched" "$role")
   if [ -x "$cand" ]; then
     realpath "$cand"
     return 0
   fi
-  local fallback="$src/target/$sub/$sched"
-  if [ "$fallback" != "$cand" ] && [ -x "$fallback" ]; then
-    info "using in-tree binary fallback: $fallback" >&2
-    realpath "$fallback"
-    return 0
+  local hint="ks scx build $sched --src $(basename "$src")"
+  if [ "$role" = "base" ]; then
+    hint="$hint --with-base"
   fi
-  die "binary not found for $sched ($cand). Build first with: ks scx build $sched --src $(basename "$src")"
+  die "$role binary not found for $sched ($cand). Build first with: $hint"
 }
 
 resolve_scx_base_ref() {
@@ -239,17 +279,6 @@ resolve_build_base_commit() {
   die "cannot determine baseline commit in $src (pass --base <ref>)"
 }
 
-resolve_base_bin() {
-  local sched="$1" src="$2" profile="$3"
-  local sub; sub=$(profile_subdir "$profile")
-  local base_bin="$KS_BUILD_SCX/$(basename "$src")-base/$sub/$sched"
-  if [ -x "$base_bin" ]; then
-    realpath "$base_bin"
-    return 0
-  fi
-  die "baseline binary not found for $sched ($base_bin). Build first with: ks scx build $sched --src $(basename "$src") --with-base"
-}
-
 emit_kconfig_fallback() {
   local kcfg="$1"
   cat <<EOF
@@ -267,8 +296,8 @@ EOF
 }
 
 cmd_status() {
-  printf '%-22s %-28s %6s %10s %10s\n' WORKSPACE BRANCH DIRTY IN_TREE OUT_OF_TREE
-  local d name branch dirty intree outtree t
+  printf '%-22s %-28s %6s %11s %10s\n' WORKSPACE BRANCH DIRTY CARGO_CACHE STAGED
+  local d name branch dirty cache staged t
   if [ -d "$KS_SCX_STUDIES" ]; then
     for d in "$KS_SCX_STUDIES"/*; do
       [ -d "$d" ] && [ -f "$d/Cargo.toml" ] || continue
@@ -280,33 +309,50 @@ cmd_status() {
         branch="-"
         dirty="0"
       fi
-      intree="-"
+      cache="-"
       local tdirs=()
       for t in "$d"/target "$d"/target-*; do
         [ -d "$t" ] && tdirs+=("$t")
       done
       if [ "${#tdirs[@]}" -gt 0 ]; then
-        intree=$(du -shc "${tdirs[@]}" 2>/dev/null | tail -1 | cut -f1 || echo "-")
+        cache=$(du -shc "${tdirs[@]}" 2>/dev/null | tail -1 | cut -f1 || echo "-")
       fi
-      outtree="-"
+      staged="-"
       if [ -d "$KS_BUILD_SCX/$name" ]; then
-        outtree=$(du -sh "$KS_BUILD_SCX/$name" 2>/dev/null | cut -f1 || echo "-")
+        staged=$(du -sh "$KS_BUILD_SCX/$name" 2>/dev/null | cut -f1 || echo "-")
       fi
-      printf '%-22s %-28s %6s %10s %10s\n' "$name" "$branch" "$dirty" "$intree" "$outtree"
+      printf '%-22s %-28s %6s %11s %10s\n' "$name" "$branch" "$dirty" "$cache" "$staged"
     done
   fi
   echo
-  echo "Out-of-tree binaries ($KS_BUILD_SCX):"
+  echo "Staged binaries ($KS_BUILD_SCX):"
   local bins=()
   if [ -d "$KS_BUILD_SCX" ]; then
-    mapfile -t bins < <(find "$KS_BUILD_SCX" -maxdepth 3 -type f -executable -name 'scx_*' 2>/dev/null | sort)
+    mapfile -t bins < <(find "$KS_BUILD_SCX" -maxdepth 3 -type f -executable -name 'scx_*' ! -name '*.meta' 2>/dev/null | sort)
   fi
   if [ "${#bins[@]}" -eq 0 ]; then
     echo "  (none)"
   else
-    local b
+    local b rel size meta_info mref mcommit mdirty
     for b in "${bins[@]}"; do
-      printf '  %s  (%s)\n' "$b" "$(du -sh "$b" 2>/dev/null | cut -f1)"
+      rel="${b#"$KS_BUILD_SCX"/}"
+      size=$(du -sh "$b" 2>/dev/null | cut -f1)
+      meta_info=""
+      if [ -f "${b}.meta" ]; then
+        mref=$(sed -n 's/^ref=//p' "${b}.meta" | head -1)
+        mcommit=$(sed -n 's/^commit=//p' "${b}.meta" | head -1)
+        mdirty=$(sed -n 's/^dirty=//p' "${b}.meta" | head -1)
+        if [ -n "$mcommit" ] && [ "$mcommit" != "unknown" ]; then
+          meta_info="  ${mcommit:0:9}"
+        fi
+        if [ -n "$mref" ]; then
+          meta_info="${meta_info} (${mref})"
+        fi
+        if [ "$mdirty" = "1" ]; then
+          meta_info="${meta_info} +dirty"
+        fi
+      fi
+      printf '  %-44s %4s%s\n' "$rel" "$size" "$meta_info"
     done
   fi
 }
@@ -414,7 +460,7 @@ cmd_rebase() {
 }
 
 cmd_build() {
-  local sched="" src_spec="" profile="release" target_dir_arg="" in_tree=0 jobs="" dry_run=0
+  local sched="" src_spec="" profile="release" target_dir_arg="" jobs="" dry_run=0
   local with_base=0 explicit_base=""
   local extra=()
   while [ $# -gt 0 ]; do
@@ -425,7 +471,6 @@ cmd_build() {
       --profile=*) profile="${1#*=}"; shift ;;
       --target-dir) [ $# -ge 2 ] || die "--target-dir needs an argument"; target_dir_arg="$2"; shift 2 ;;
       --target-dir=*) target_dir_arg="${1#*=}"; shift ;;
-      --in-tree) in_tree=1; shift ;;
       --with-base) with_base=1; shift ;;
       --base) [ $# -ge 2 ] || die "--base needs an argument"; explicit_base="$2"; shift 2 ;;
       --base=*) explicit_base="${1#*=}"; shift ;;
@@ -443,9 +488,11 @@ cmd_build() {
   [ -z "$jobs" ] || [[ "$jobs" =~ ^[1-9][0-9]*$ ]] || die "invalid job count: $jobs"
 
   local src; src=$(resolve_scx_src "$src_spec")
-  local target_dir; target_dir=$(resolve_target_dir "$src" "$target_dir_arg" "$in_tree")
+  local target_dir; target_dir=$(resolve_target_dir "$src" "$target_dir_arg")
   local sub; sub=$(profile_subdir "$profile")
-  local base_dir="$KS_BUILD_SCX/$(basename "$src")-base"
+  local out_dir; out_dir=$(staged_dir "$src" "$profile")
+  local base_out; base_out=$(staged_bin "$src" "$profile" "$sched" "base")
+  local patched_out; patched_out=$(staged_bin "$src" "$profile" "$sched" "patched")
   local cargo_flags=(-p "$sched")
   case "$profile" in
     release) cargo_flags+=(--release) ;;
@@ -462,15 +509,17 @@ cmd_build() {
     if [ "$dry_run" -eq 1 ]; then
       echo "[baseline] src       : $src @ $SCX_BASE_REF ($base_short)"
       echo "[baseline] worktree  : <tmp>/ks-scx-base-XXXXXX (detached)"
+      echo "[baseline] target_dir: $target_dir"
       printf '[baseline] command   : CARGO_TARGET_DIR=%q cargo build --manifest-path <tmp_wt>/Cargo.toml' "$target_dir"
       printf ' %q' "${cargo_flags[@]}"
       echo
-      echo "[baseline] output    : $base_dir/$sub/$sched"
-      echo "[current]  src       : $src"
-      echo "[current]  target_dir: $target_dir"
-      printf '[current]  command   : CARGO_TARGET_DIR=%q cargo build --manifest-path %q' "$target_dir" "$src/Cargo.toml"
+      echo "[baseline] output    : $base_out"
+      echo "[patched]  src       : $src"
+      echo "[patched]  target_dir: $target_dir"
+      printf '[patched]  command   : CARGO_TARGET_DIR=%q cargo build --manifest-path %q' "$target_dir" "$src/Cargo.toml"
       printf ' %q' "${cargo_flags[@]}"
       echo
+      echo "[patched]  output    : $patched_out"
       return 0
     fi
 
@@ -488,23 +537,18 @@ cmd_build() {
       die "failed to create baseline worktree at $SCX_BASE_COMMIT"
 
     info "building baseline $sched (profile=$profile, target_dir=$target_dir)"
+    invalidate_build_scripts "$target_dir" "$sub" "$sched"
     CARGO_TARGET_DIR="$target_dir" cargo build --manifest-path "$tmp_wt/Cargo.toml" "${cargo_flags[@]}"
 
     local built_base="$target_dir/$sub/$sched"
     [ -x "$built_base" ] || die "baseline build finished but binary not found at $built_base"
-    mkdir -p "$base_dir/$sub"
-    cp "$built_base" "$base_dir/$sub/$sched"
-    cat > "$base_dir/meta.txt" <<EOF
-src=$src
-sched=$sched
-profile=$profile
-base_ref=$SCX_BASE_REF
-base_commit=$SCX_BASE_COMMIT
-built=$(date -Is)
-EOF
+    mkdir -p "$out_dir"
+    cp -f "$built_base" "$base_out"
+    write_bin_meta "$base_out" "$src" "$sched" "base" "$profile" "$SCX_BASE_REF" "$SCX_BASE_COMMIT" "0"
     git -C "$src" worktree remove --force "$tmp_wt" >/dev/null 2>&1 || rm -rf -- "$tmp_wt"
     trap - EXIT
-    info "built (baseline): $base_dir/$sub/$sched ($(du -sh "$base_dir/$sub/$sched" | cut -f1))"
+    info "staged (base): $base_out ($(du -sh "$base_out" | cut -f1), ${SCX_BASE_COMMIT:0:9})"
+    invalidate_build_scripts "$target_dir" "$sub" "$sched"
   fi
 
   local cmd=(cargo build --manifest-path "$src/Cargo.toml" "${cargo_flags[@]}")
@@ -514,6 +558,7 @@ EOF
     printf 'command   : CARGO_TARGET_DIR=%q' "$target_dir"
     printf ' %q' "${cmd[@]}"
     echo
+    echo "output    : $patched_out"
     return 0
   fi
 
@@ -522,15 +567,27 @@ EOF
   CARGO_TARGET_DIR="$target_dir" "${cmd[@]}"
 
   local bin="$target_dir/$sub/$sched"
-  if [ -x "$bin" ]; then
-    info "built (current): $bin ($(du -sh "$bin" | cut -f1))"
-  else
-    info "cargo build finished; expected binary not found at $bin"
+  [ -x "$bin" ] || die "cargo build finished but binary not found at $bin"
+  mkdir -p "$out_dir"
+  cp -f "$bin" "$patched_out"
+  local cur_ref="unknown" cur_commit="unknown" cur_dirty="0"
+  if git -C "$src" rev-parse --git-dir >/dev/null 2>&1; then
+    cur_ref=$(git -C "$src" branch --show-current 2>/dev/null || echo detached)
+    [ -n "$cur_ref" ] || cur_ref="detached"
+    cur_commit=$(git -C "$src" rev-parse HEAD 2>/dev/null || echo unknown)
+    [ -n "$(git -C "$src" status --porcelain --untracked-files=no)" ] && cur_dirty="1"
+  fi
+  write_bin_meta "$patched_out" "$src" "$sched" "patched" "$profile" "$cur_ref" "$cur_commit" "$cur_dirty"
+  info "staged (patched): $patched_out ($(du -sh "$patched_out" | cut -f1), ${cur_commit:0:9})"
+  if [ "$with_base" -eq 1 ] && [ -x "$base_out" ] && cmp -s "$base_out" "$patched_out"; then
+    if [ "$cur_commit" != "$SCX_BASE_COMMIT" ] || [ "$cur_dirty" = "1" ]; then
+      echo "ks scx: warning: staged base and patched binaries are byte-identical" >&2
+    fi
   fi
 }
 
 cmd_test() {
-  local sched="" kernel="" variant="default" src_spec="" explicit_bin="" use_base=0 profile="release" target_dir_arg=""
+  local sched="" kernel="" variant="default" src_spec="" explicit_bin="" use_base=0 profile="release"
   local cpus="4" memory="4G" sched_args="" workload="" duration="3" ready_timeout="20"
   local rwdirs=() appends=() extra_sched_args=()
   while [ $# -gt 0 ]; do
@@ -546,8 +603,6 @@ cmd_test() {
       --base) use_base=1; shift ;;
       --profile) [ $# -ge 2 ] || die "--profile needs an argument"; profile="$2"; shift 2 ;;
       --profile=*) profile="${1#*=}"; shift ;;
-      --target-dir) [ $# -ge 2 ] || die "--target-dir needs an argument"; target_dir_arg="$2"; shift 2 ;;
-      --target-dir=*) target_dir_arg="${1#*=}"; shift ;;
       --cpus) [ $# -ge 2 ] || die "--cpus needs an argument"; cpus="$2"; shift 2 ;;
       --cpus=*) cpus="${1#*=}"; shift ;;
       -m|--memory) [ $# -ge 2 ] || die "$1 needs an argument"; memory="$2"; shift 2 ;;
@@ -578,16 +633,13 @@ cmd_test() {
   [[ "$duration" =~ ^[0-9]+([.][0-9]+)?$ ]] || die "invalid duration: $duration"
   [[ "$ready_timeout" =~ ^[1-9][0-9]*$ ]] || die "invalid ready-timeout: $ready_timeout"
 
-  local src="" target_dir="" bin=""
+  local src="" bin="" role="patched"
+  [ "$use_base" -eq 1 ] && role="base"
   if [ -n "$explicit_bin" ]; then
-    bin=$(resolve_bin "$sched" "" "$profile" "" "$explicit_bin")
-  elif [ "$use_base" -eq 1 ]; then
-    src=$(resolve_scx_src "$src_spec")
-    bin=$(resolve_base_bin "$sched" "$src" "$profile")
+    bin=$(resolve_bin "$sched" "" "$profile" "$role" "$explicit_bin")
   else
     src=$(resolve_scx_src "$src_spec")
-    target_dir=$(resolve_target_dir "$src" "$target_dir_arg" 0)
-    bin=$(resolve_bin "$sched" "$src" "$profile" "$target_dir" "")
+    bin=$(resolve_bin "$sched" "$src" "$profile" "$role" "")
   fi
 
   local kcfg="$KS_BUILD_KERNEL/$kernel/$variant/.config"
@@ -713,7 +765,7 @@ EOF
 }
 
 cmd_run() {
-  local sched="" kernel="" variant="default" src_spec="" explicit_bin="" use_base=0 profile="release" target_dir_arg=""
+  local sched="" kernel="" variant="default" src_spec="" explicit_bin="" use_base=0 profile="release"
   local cpus="4" memory="4G" script_file="" exec_cmd=""
   local rwdirs=() appends=()
   while [ $# -gt 0 ]; do
@@ -729,8 +781,6 @@ cmd_run() {
       --base) use_base=1; shift ;;
       --profile) [ $# -ge 2 ] || die "--profile needs an argument"; profile="$2"; shift 2 ;;
       --profile=*) profile="${1#*=}"; shift ;;
-      --target-dir) [ $# -ge 2 ] || die "--target-dir needs an argument"; target_dir_arg="$2"; shift 2 ;;
-      --target-dir=*) target_dir_arg="${1#*=}"; shift ;;
       --cpus) [ $# -ge 2 ] || die "--cpus needs an argument"; cpus="$2"; shift 2 ;;
       --cpus=*) cpus="${1#*=}"; shift ;;
       -m|--memory) [ $# -ge 2 ] || die "$1 needs an argument"; memory="$2"; shift 2 ;;
@@ -764,16 +814,13 @@ cmd_run() {
     script_file=$(realpath "$script_file")
   fi
 
-  local src="" target_dir="" bin=""
+  local src="" bin="" role="patched"
+  [ "$use_base" -eq 1 ] && role="base"
   if [ -n "$explicit_bin" ]; then
-    bin=$(resolve_bin "$sched" "" "$profile" "" "$explicit_bin")
-  elif [ "$use_base" -eq 1 ]; then
-    src=$(resolve_scx_src "$src_spec")
-    bin=$(resolve_base_bin "$sched" "$src" "$profile")
+    bin=$(resolve_bin "$sched" "" "$profile" "$role" "$explicit_bin")
   else
     src=$(resolve_scx_src "$src_spec")
-    target_dir=$(resolve_target_dir "$src" "$target_dir_arg" 0)
-    bin=$(resolve_bin "$sched" "$src" "$profile" "$target_dir" "")
+    bin=$(resolve_bin "$sched" "$src" "$profile" "$role" "")
   fi
 
   local kcfg="$KS_BUILD_KERNEL/$kernel/$variant/.config"

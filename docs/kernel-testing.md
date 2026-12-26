@@ -74,12 +74,15 @@ Combine `configs/scx.config` with `configs/lockdep.config` or
 `configs/kasan.config` when debugging locking or memory lifetimes.
 
 The local `ks scx` helper (`scripts/ks-scx`) builds Rust `scx` workspaces
-out-of-tree under `build/scx/<workspace>` and tests them inside a `virtme-ng`
+using the workspace Cargo cache (`<workspace>/target` by default), stages the
+resulting binaries under `build/scx/<workspace>/<profile>/` with separate
+`<sched>-patched` and `<sched>-base` names, and tests them inside a `virtme-ng`
 guest:
 
 ```bash
 ks scx status
 ks scx rebase --src <workspace>
+ks scx build scx_lavd --src <workspace>
 ks scx build scx_lavd --src <workspace> --with-base
 ks scx test scx_lavd --src <workspace> --base --kernel <task> --variant repro
 ks scx test scx_lavd --src <workspace> --kernel <task> --variant repro \
@@ -91,11 +94,14 @@ ks scx run scx_lavd --src <workspace> --kernel <task> --script bench.sh
 `ks scx rebase` (alias `sync`) fetches the upstream branch (defaulting to
 `upstream/main`, then `origin/main`) and rebases the current branch. Pass
 `--autostash` to preserve tracked changes, `--no-fetch` for local refs, or
-`--reset` to hard-reset. `ks scx build --with-base` builds the baseline commit
-(defaulting to `merge-base` with `upstream/main`) into
-`build/scx/<workspace>-base` before building the current tree, reusing the same
-Cargo target cache. Pass `--base` to `ks scx test` or `ks scx run` to execute
-the saved baseline binary.
+`--reset` to hard-reset. `ks scx build` stages the current workspace binary as
+`build/scx/<workspace>/<profile>/<sched>-patched` without touching any saved
+baseline. Adding `--with-base` also builds the baseline commit (defaulting to
+`merge-base` with `upstream/main`) and stages it as
+`build/scx/<workspace>/<profile>/<sched>-base`, reusing the same Cargo target
+cache. Each staged binary has a sidecar `.meta` file recording its ref and
+commit. Pass `--base` to `ks scx test` or `ks scx run` to execute
+`<sched>-base`, or omit `--base` to execute `<sched>-patched`.
 
 `ks scx test` waits for `/sys/kernel/sched_ext/state` to report `enabled`, runs
 the workload, stops the scheduler with PID-scoped `SIGTERM`, and checks that
