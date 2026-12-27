@@ -36,10 +36,8 @@ Commands:
       --src <path|name>             Override workspace auto-resolution
       --base <ref>                  Base ref (default: merge-base with upstream/main or origin/main)
       --branch <branch>             Review a branch or ref without switching the worktree
+      --branches                    List local branches in the workspace instead of reviewing
       --full                        Include full committed diff and uncommitted changes
-  branches [<workspace|sched>] [options]
-                                    List local branches with current marker, head, ahead count, subject
-      --src <path|name>             Override workspace auto-resolution
   switch <branch> [options]         Switch branch in the selected scx workspace
   switch <workspace> <branch> [options]
                                     Switch branch with the workspace named explicitly
@@ -106,7 +104,7 @@ Examples:
   ks scx test scx_lavd --src <workspace> --kernel <task> --variant repro \
     --cpus 4 --memory 2G --sched-args '--balanced --stats 1' \
     --workload 'stress-ng --cpu 4 --timeout 3s'
-  ks scx branches scx-dev
+  ks scx review scx-dev --branches
   ks scx review scx-dev <branch>
   ks scx run scx_lavd --src <workspace> --kernel <task> --script bench.sh
   ks scx run scx_p2dq --src <workspace> --kernel <task>
@@ -572,7 +570,7 @@ resolve_scx_review_src() {
 }
 
 cmd_review() {
-  local target="" src_spec="" explicit_base="" branch_arg="" branch_pos="" full=0
+  local target="" src_spec="" explicit_base="" branch_arg="" branch_pos="" full=0 list_branches=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --src) [ $# -ge 2 ] || die "--src needs an argument"; src_spec="$2"; shift 2 ;;
@@ -581,6 +579,7 @@ cmd_review() {
       --base=*) explicit_base="${1#*=}"; shift ;;
       --branch) [ $# -ge 2 ] || die "--branch needs an argument"; branch_arg="$2"; shift 2 ;;
       --branch=*) branch_arg="${1#*=}"; shift ;;
+      --branches) list_branches=1; shift ;;
       --full) full=1; shift ;;
       -h|--help) usage; exit 0 ;;
       -*) die "unknown review option: $1" ;;
@@ -597,11 +596,22 @@ cmd_review() {
   done
   if [ -n "$branch_pos" ]; then
     [ -z "$branch_arg" ] || die "use either positional branch or --branch, not both"
-    branch_arg="$branch_pos"
+    if [ "$branch_pos" = "branches" ]; then
+      list_branches=1
+    else
+      branch_arg="$branch_pos"
+    fi
+  fi
+  if [ "$list_branches" -eq 1 ] && [ -n "$branch_arg" ]; then
+    die "use either --branches or a branch name, not both"
   fi
 
   local src; src=$(resolve_scx_review_src "$target" "$src_spec")
   git -C "$src" rev-parse --git-dir >/dev/null 2>&1 || die "not a git repository: $src"
+  if [ "$list_branches" -eq 1 ]; then
+    print_scx_branches "$src"
+    return 0
+  fi
   local current_branch; current_branch=$(git -C "$src" branch --show-current 2>/dev/null || true)
   [ -n "$current_branch" ] || current_branch="detached"
 
@@ -687,26 +697,8 @@ rerun ks scx review. Do not push or send patches without explicit approval.
 EOF
 }
 
-cmd_branches() {
-  local target="" src_spec=""
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      --src) [ $# -ge 2 ] || die "--src needs an argument"; src_spec="$2"; shift 2 ;;
-      --src=*) src_spec="${1#*=}"; shift ;;
-      -h|--help) usage; exit 0 ;;
-      -*) die "unknown branches option: $1" ;;
-      *) [ -z "$target" ] || die "unexpected argument: $1"; target="$1"; shift ;;
-    esac
-  done
-
-  local src
-  if [ -n "$target" ] || [ -n "$src_spec" ]; then
-    src=$(resolve_scx_review_src "$target" "$src_spec")
-  else
-    src=$(resolve_scx_src "")
-  fi
-  git -C "$src" rev-parse --git-dir >/dev/null 2>&1 || die "not a git repository: $src"
-
+print_scx_branches() {
+  local src="$1"
   local current
   current=$(git -C "$src" branch --show-current 2>/dev/null || true)
   local branches=()
@@ -1402,7 +1394,6 @@ case "$cmd" in
   status|list) cmd_status "$@" ;;
   rebase|sync) cmd_rebase "$@" ;;
   review) cmd_review "$@" ;;
-  branches|branch) cmd_branches "$@" ;;
   switch) cmd_switch "$@" ;;
   build) cmd_build "$@" ;;
   test) cmd_test "$@" ;;

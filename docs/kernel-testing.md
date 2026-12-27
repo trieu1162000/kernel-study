@@ -182,7 +182,7 @@ a stable workspace path. Use `ks scx switch` to move between branches in that
 checkout and `ks scx review` to inspect the diff before building.
 
 ```bash
-ks scx branches scx-dev
+ks scx review scx-dev --branches
 ks scx review scx-dev
 ks scx review scx-dev <branch>
 ks scx review scx-dev --branch <branch>
@@ -192,10 +192,12 @@ ks scx switch <branch> --src scx-dev
 ks scx switch <branch> --src scx-dev --autostash
 ```
 
-`ks scx branches` lists the local branches in a workspace with a `*` current
-marker, head hash, commits ahead of the default upstream base, and the latest
-subject line. The ahead count is `-` when a shallow checkout has no merge-base
-with the available `upstream/main`, `origin/main`, or `main` ref.
+`ks scx review <workspace> --branches` lists the local branches in a workspace
+with a `*` current marker, head hash, commits ahead of the default upstream
+base, and the latest subject line. The positional shorthand
+`ks scx review <workspace> branches` is also accepted. The ahead count is `-`
+when a shallow checkout has no merge-base with the available `upstream/main`,
+`origin/main`, or `main` ref.
 
 `ks scx review` resolves a workspace name, scheduler crate name, or path and
 prints the branch, base commit, commits under review, and diffstat. By default
