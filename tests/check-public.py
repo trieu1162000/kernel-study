@@ -74,6 +74,14 @@ def git_files() -> list[str]:
     return [p for p in out.decode().split("\0") if p]
 
 
+def read_public_text(path: Path) -> str | None:
+    """Return UTF-8 text for source files, or None for binary/PDF payloads."""
+    data = path.read_bytes()
+    if data.startswith(b"%PDF-") or b"\0" in data:
+        return None
+    return data.decode("utf-8", errors="replace")
+
+
 def check_files() -> list[str]:
     errors = []
     for name in git_files():
@@ -84,8 +92,10 @@ def check_files() -> list[str]:
                 errors.append(f"{name}: forbidden path pattern {pat.pattern}")
         path = ROOT / name
         try:
-            text = path.read_text(errors="replace")
+            text = read_public_text(path)
         except OSError:
+            continue
+        if text is None:
             continue
         for lineno, line in enumerate(text.splitlines(), 1):
             m = FORBIDDEN_TEXT.search(line)
@@ -102,8 +112,14 @@ def check_files() -> list[str]:
     return errors
 
 
+def strip_message_comments(text: str) -> str:
+    """Drop comment lines Git leaves in editor-provided message files."""
+    return "\n".join(line for line in text.splitlines() if not line.startswith("#"))
+
+
 def check_message(text: str) -> list[str]:
     errors = []
+    text = strip_message_comments(text)
     lines = text.splitlines()
     if not lines or not lines[0].strip():
         return ["commit message: empty subject"]

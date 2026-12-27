@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Focused tests for commit-message validation."""
 import importlib.util
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -30,6 +31,31 @@ class CheckMessageTests(unittest.TestCase):
         errors = check_public.check_message(message)
         self.assertEqual(1, len(errors))
         self.assertIn("body line is 73 chars", errors[0])
+
+
+class CheckBinaryFilesTests(unittest.TestCase):
+    def test_pdf_payloads_are_not_scanned_as_text(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "paper.pdf"
+            path.write_bytes(b"%PDF-1.5\n" + b"Chat" + b"GPT " + b"HP" + b"CC\n\x00")
+            self.assertIsNone(check_public.read_public_text(path))
+
+    def test_text_files_are_still_scanned(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "notes.md"
+            path.write_text("Chat" + "GPT " + "HP" + "CC\n")
+            self.assertEqual("Chat" + "GPT " + "HP" + "CC\n", check_public.read_public_text(path))
+
+    def test_git_comment_lines_are_ignored(self):
+        message = (
+            "studies: Initial commit for zram study\n"
+            "\n"
+            "Initial commit for zram study.\n"
+            "\n"
+            "# " + "x" * 90 + "\n"
+            "# new file:   studies/zram/cited-paper/example.pdf\n"
+        )
+        self.assertEqual([], check_public.check_message(message))
 
 
 if __name__ == "__main__":
