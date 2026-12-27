@@ -55,7 +55,8 @@ Commands:
       --rwdir <dir>                 Pass rwdir to vng (repeatable)
       --append <arg>                Add kernel cmdline argument (repeatable)
   run <sched> --kernel <task> [options]
-                                    Run a script or command in a guest with SCX_BIN exported
+                                    Run a script/command with SCX_BIN exported, or with no
+                                    --script/--exec start <sched> and open an interactive shell
       --variant <name>              Kernel build variant (default: default)
       --src <path|name>             Cargo workspace path or name
       --bin <path>                  Explicit scheduler binary path
@@ -63,8 +64,10 @@ Commands:
       --profile <name>              Binary profile subdir (default: release)
       --cpus <N>                    Guest CPUs (default: 4)
       --memory <size>               Guest memory (default: 4G)
+      --sched-args <str>            Extra flags for interactive auto-start
+      --ready-timeout <sec>         Seconds to wait for state=enabled (default: 20)
       --script <file>               Script file executed inside the guest
-      --exec <cmd>                  Command executed inside the guest
+      --exec <cmd>                  Command executed inside the guest (no auto-start)
       --rwdir <dir>                 Pass rwdir to vng (repeatable)
       --append <arg>                Add kernel cmdline argument (repeatable)
   clean [--src <path|name>] [--all] Delete staged binaries under build/scx/
@@ -88,6 +91,7 @@ Examples:
     --cpus 4 --memory 2G --sched-args '--balanced --stats 1' \
     --workload 'stress-ng --cpu 4 --timeout 3s'
   ks scx run scx_lavd --src <workspace> --kernel <task> --script bench.sh
+  ks scx run scx_p2dq --src <workspace> --kernel <task>
 EOF
 }
 
@@ -115,6 +119,36 @@ resolve_scx_src() {
     return 0
   fi
   die "missing --src <path|name> (found ${#found[@]} workspaces under studies/sched_ext/scx/)"
+}
+
+resolve_scx_src_for_sched() {
+  local sched="$1" spec="${2:-${KS_SCX_SRC:-}}" profile="$3" role="$4"
+  if [ -n "$spec" ]; then
+    resolve_scx_src "$spec"
+    return 0
+  fi
+  local found=() d name sub
+  sub=$(profile_subdir "$profile")
+  if [ -d "$KS_SCX_STUDIES" ]; then
+    for d in "$KS_SCX_STUDIES"/*; do
+      [ -d "$d" ] && [ -f "$d/Cargo.toml" ] || continue
+      name=$(basename "$d")
+      if [ "$name" = "$sched" ] ||
+         [ -x "$KS_BUILD_SCX/$name/$sub/${sched}-${role}" ] ||
+         [ -x "$d/target/$sub/$sched" ] ||
+         { [ -f "$d/scheds/rust/$sched/Cargo.toml" ] || find "$d" -maxdepth 4 -type f -path "*/$sched/Cargo.toml" -print -quit 2>/dev/null | grep -q .; }; then
+        found+=("$(realpath "$d")")
+      fi
+    done
+  fi
+  if [ "${#found[@]}" -eq 1 ]; then
+    echo "${found[0]}"
+    return 0
+  fi
+  if [ "${#found[@]}" -gt 1 ]; then
+    die "scheduler $sched found in multiple workspaces (${found[*]}); pass --src <path|name>"
+  fi
+  resolve_scx_src "$spec"
 }
 
 resolve_target_dir() {
@@ -190,6 +224,17 @@ resolve_bin() {
   if [ -x "$cand" ]; then
     realpath "$cand"
     return 0
+  fi
+  if [ "$role" = "patched" ]; then
+    local target_dir sub workspace_bin
+    target_dir=$(resolve_target_dir "$src" "")
+    sub=$(profile_subdir "$profile")
+    workspace_bin="$target_dir/$sub/$sched"
+    if [ -x "$workspace_bin" ]; then
+      echo "ks scx: using unstaged workspace binary $workspace_bin" >&2
+      realpath "$workspace_bin"
+      return 0
+    fi
   fi
   local hint="ks scx build $sched --src $(basename "$src")"
   if [ "$role" = "base" ]; then
@@ -487,7 +532,7 @@ cmd_build() {
   [ -n "$sched" ] || die "usage: ks scx build <sched> [--src <path|name>] [options]"
   [ -z "$jobs" ] || [[ "$jobs" =~ ^[1-9][0-9]*$ ]] || die "invalid job count: $jobs"
 
-  local src; src=$(resolve_scx_src "$src_spec")
+  local src; src=$(resolve_scx_src_for_sched "$sched" "$src_spec" "$profile" patched)
   local target_dir; target_dir=$(resolve_target_dir "$src" "$target_dir_arg")
   local sub; sub=$(profile_subdir "$profile")
   local out_dir; out_dir=$(staged_dir "$src" "$profile")
@@ -638,7 +683,7 @@ cmd_test() {
   if [ -n "$explicit_bin" ]; then
     bin=$(resolve_bin "$sched" "" "$profile" "$role" "$explicit_bin")
   else
-    src=$(resolve_scx_src "$src_spec")
+    src=$(resolve_scx_src_for_sched "$sched" "$src_spec" "$profile" "$role")
     bin=$(resolve_bin "$sched" "$src" "$profile" "$role" "")
   fi
 
@@ -767,6 +812,7 @@ EOF
 cmd_run() {
   local sched="" kernel="" variant="default" src_spec="" explicit_bin="" use_base=0 profile="release"
   local cpus="4" memory="4G" script_file="" exec_cmd=""
+  local sched_args="" ready_timeout="20"
   local rwdirs=() appends=()
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -785,6 +831,10 @@ cmd_run() {
       --cpus=*) cpus="${1#*=}"; shift ;;
       -m|--memory) [ $# -ge 2 ] || die "$1 needs an argument"; memory="$2"; shift 2 ;;
       --memory=*) memory="${1#*=}"; shift ;;
+      --sched-args) [ $# -ge 2 ] || die "--sched-args needs an argument"; sched_args="$2"; shift 2 ;;
+      --sched-args=*) sched_args="${1#*=}"; shift ;;
+      --ready-timeout) [ $# -ge 2 ] || die "--ready-timeout needs an argument"; ready_timeout="$2"; shift 2 ;;
+      --ready-timeout=*) ready_timeout="${1#*=}"; shift ;;
       --script) [ $# -ge 2 ] || die "--script needs an argument"; script_file="$2"; shift 2 ;;
       --script=*) script_file="${1#*=}"; shift ;;
       -e|--exec) [ $# -ge 2 ] || die "$1 needs an argument"; exec_cmd="$2"; shift 2 ;;
@@ -806,20 +856,19 @@ cmd_run() {
   if [ -n "$script_file" ] && [ -n "$exec_cmd" ]; then
     die "use either --script or --exec, not both"
   fi
-  if [ -z "$script_file" ] && [ -z "$exec_cmd" ]; then
-    die "missing --script <file> or --exec <cmd>"
-  fi
+  [[ "$ready_timeout" =~ ^[1-9][0-9]*$ ]] || die "invalid ready-timeout: $ready_timeout"
   if [ -n "$script_file" ]; then
     [ -f "$script_file" ] || die "script file not found: $script_file"
     script_file=$(realpath "$script_file")
   fi
 
-  local src="" bin="" role="patched"
+  local src="" bin="" role="patched" interactive=0
   [ "$use_base" -eq 1 ] && role="base"
+  [ -z "$script_file" ] && [ -z "$exec_cmd" ] && interactive=1
   if [ -n "$explicit_bin" ]; then
     bin=$(resolve_bin "$sched" "" "$profile" "$role" "$explicit_bin")
   else
-    src=$(resolve_scx_src "$src_spec")
+    src=$(resolve_scx_src_for_sched "$sched" "$src_spec" "$profile" "$role")
     bin=$(resolve_bin "$sched" "$src" "$profile" "$role" "")
   fi
 
@@ -838,10 +887,91 @@ cmd_run() {
     echo "export SCX_BIN=$(printf '%q' "$bin")"
     echo "export SCX_SCHED=$(printf '%q' "$sched")"
     echo "export SCX_KERNEL_CONFIG=$(printf '%q' "$kcfg")"
-    if [ -n "$script_file" ]; then
-      echo "exec bash $(printf '%q' "$script_file")"
+    if [ "$interactive" -eq 0 ]; then
+      if [ -n "$script_file" ]; then
+        echo "exec bash $(printf '%q' "$script_file")"
+      else
+        echo "exec bash -c $(printf '%q' "$exec_cmd")"
+      fi
     else
-      echo "exec bash -c $(printf '%q' "$exec_cmd")"
+      echo "SCHED_ARGS_STR=$(printf '%q' "$sched_args")"
+      echo "READY_TIMEOUT=$(printf '%q' "$ready_timeout")"
+      cat <<'INTERACTIVE_EOF'
+LOG=$(mktemp)
+SCX_PID=""
+stop_sched() {
+  if [ -n "$SCX_PID" ] && kill -0 "$SCX_PID" 2>/dev/null; then
+    kill -TERM "$SCX_PID" 2>/dev/null || true
+    for _ in $(seq 1 10); do
+      kill -0 "$SCX_PID" 2>/dev/null || break
+      sleep 0.5
+    done
+    if kill -0 "$SCX_PID" 2>/dev/null; then
+      kill -KILL "$SCX_PID" 2>/dev/null || true
+    fi
+    wait "$SCX_PID" 2>/dev/null || true
+  fi
+  SCX_PID=""
+}
+cleanup() {
+  local rc=$?
+  stop_sched
+  rm -f "$LOG"
+  return "$rc"
+}
+trap cleanup EXIT
+echo "ks scx: kernel=$(uname -r) bin=$SCX_BIN"
+if [ ! -e /sys/kernel/sched_ext/state ]; then
+  echo "ks scx: error: /sys/kernel/sched_ext/state missing (CONFIG_SCHED_CLASS_EXT disabled?)" >&2
+  exit 1
+fi
+ARGS=()
+if [ -n "$SCHED_ARGS_STR" ]; then
+  read -r -a ARGS <<< "$SCHED_ARGS_STR"
+fi
+"$SCX_BIN" "${ARGS[@]}" > "$LOG" 2>&1 &
+SCX_PID=$!
+ENABLED=0
+MAX_POLLS=$((READY_TIMEOUT * 2))
+for _ in $(seq 1 "$MAX_POLLS"); do
+  state=$(cat /sys/kernel/sched_ext/state 2>/dev/null || echo unknown)
+  if [ "$state" = "enabled" ]; then
+    ENABLED=1
+    break
+  fi
+  if ! kill -0 "$SCX_PID" 2>/dev/null; then
+    echo "ks scx: error: $SCX_SCHED exited before enabling" >&2
+    cat "$LOG" >&2 || true
+    exit 1
+  fi
+  sleep 0.5
+done
+if [ "$ENABLED" -ne 1 ]; then
+  echo "ks scx: error: timed out waiting for sched_ext state=enabled after ${READY_TIMEOUT}s" >&2
+  cat "$LOG" >&2 || true
+  exit 1
+fi
+ops=$(cat /sys/kernel/sched_ext/root/ops 2>/dev/null || echo unknown)
+echo "ks scx: state=enabled ops=$ops pid=$SCX_PID log=$LOG"
+echo "ks scx: interactive shell active; exit the shell to stop the scheduler"
+export PS1='ks-scx# '
+set +e
+bash --norc -i
+shell_rc=$?
+set -e
+stop_sched
+post_state=$(cat /sys/kernel/sched_ext/state 2>/dev/null || echo unknown)
+echo "ks scx: post_state=$post_state"
+echo "--- scheduler log (tail) ---"
+tail -n 20 "$LOG" 2>/dev/null || true
+echo "--- dmesg sched_ext ---"
+dmesg | grep -i sched_ext | tail -n 10 || true
+if [ "$post_state" != "disabled" ]; then
+  echo "ks scx: error: sched_ext did not return to disabled (state=$post_state)" >&2
+  exit 1
+fi
+exit "$shell_rc"
+INTERACTIVE_EOF
     fi
   } > "$wrapper"
   chmod +x "$wrapper"

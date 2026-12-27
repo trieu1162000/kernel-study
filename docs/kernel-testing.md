@@ -95,6 +95,7 @@ ks scx test scx_lavd --src <workspace> --kernel <task> --variant repro \
     --cpus 4 --memory 2G --sched-args '--balanced --stats 1' \
     --workload 'stress-ng --cpu 4 --timeout 3s'
 ks scx run scx_lavd --src <workspace> --kernel <task> --script bench.sh
+ks scx run scx_lavd --src <workspace> --kernel <task>
 ```
 
 `ks scx rebase` (alias `sync`) fetches the upstream branch (defaulting to
@@ -111,6 +112,20 @@ commit. Pass `--base` to `ks scx test` or `ks scx run` to execute
 
 `ks scx test` waits for `/sys/kernel/sched_ext/state` to report `enabled`, runs
 the workload, stops the scheduler with PID-scoped `SIGTERM`, and checks that
-`sched_ext` returns to `disabled`. For multi-line guest commands, pass
-`ks run --exec-file <script>` or `ks scx run --script <script>` because
-`vng --exec` rejects command strings containing newlines.
+`sched_ext` returns to `disabled`.
+
+`ks scx run` has two modes. With `--script` or `--exec`, it runs that command
+with `SCX_BIN`, `SCX_SCHED`, and `SCX_KERNEL_CONFIG` exported, and the command
+controls when to start and stop the scheduler. Without `--script` or `--exec`,
+it starts the selected scheduler in the background, waits for
+`sched_ext/state=enabled`, and opens an interactive shell. Exiting the shell
+stops the scheduler and verifies that `sched_ext` returns to `disabled`.
+`--sched-args` passes flags to the scheduler in this interactive mode, and
+`--ready-timeout` bounds the wait for `enabled`.
+
+When `--src` is omitted, `ks scx` selects the workspace containing the named
+scheduler crate or staged binary. For a patched scheduler without a staged
+binary, it falls back to the workspace `target/<profile>/<sched>` binary and
+prints a notice. For multi-line guest commands, pass `ks run --exec-file
+<script>` or `ks scx run --script <script>` because `vng --exec` rejects
+command strings containing newlines.
