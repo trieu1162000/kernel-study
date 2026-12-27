@@ -51,6 +51,8 @@ build configuration were booted.
 - `--cpus N`, `--memory SIZE`: set guest CPU count and memory size.
 - `--exec "command"`: run one command non-interactively. Omit it for an
   interactive shell.
+- `ks run` starts the guest as `root` by default; use `--user NAME` to select
+  another guest account.
 - `--rwdir PATH`: expose a host directory read-write inside the guest.
 - `--disk PATH`: attach a disk image to the guest.
 - `--root PATH`: boot with a specific root filesystem or chroot.

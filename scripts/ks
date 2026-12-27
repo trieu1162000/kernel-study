@@ -50,6 +50,7 @@ Commands:
       --variant <name>              Build variant (default: default)
       --cpus <N>                    Guest CPUs (default: 4)
       --memory <size>               Guest memory (default: 4G)
+      --user <name>                 Guest user (default: root)
       --exec <cmd>                  Run command instead of interactive shell
       --exec-file <script>          Run a script file inside the guest via bash
       --root <dir>                  Pass rootfs/chroot to vng
@@ -514,7 +515,7 @@ cmd_build() {
 }
 
 cmd_run() {
-  local task="" variant="default" cpus="4" memory="4G" exec_cmd="" exec_file="" root="" append=() rwdirs=() disks=() extra=()
+  local task="" variant="default" cpus="4" memory="4G" user="root" exec_cmd="" exec_file="" root="" append=() rwdirs=() disks=() extra=()
   while [ $# -gt 0 ]; do
     case "$1" in
       --variant) [ $# -ge 2 ] || die "--variant needs an argument"; variant="$2"; shift 2 ;;
@@ -523,6 +524,8 @@ cmd_run() {
       --cpus=*) cpus="${1#*=}"; shift ;;
       --memory|-m) [ $# -ge 2 ] || die "--memory needs an argument"; memory="$2"; shift 2 ;;
       --memory=*) memory="${1#*=}"; shift ;;
+      --user) [ $# -ge 2 ] || die "--user needs an argument"; user="$2"; shift 2 ;;
+      --user=*) user="${1#*=}"; shift ;;
       --exec|-e) [ $# -ge 2 ] || die "--exec needs an argument"; exec_cmd="$2"; shift 2 ;;
       --exec=*) exec_cmd="${1#*=}"; shift ;;
       --exec-file) [ $# -ge 2 ] || die "--exec-file needs an argument"; exec_file="$2"; shift 2 ;;
@@ -542,6 +545,7 @@ cmd_run() {
     esac
   done
   [ -n "$task" ] || die "usage: ks run <task> [options]"
+  [ -n "$user" ] || die "--user must not be empty"
   if [ -n "$exec_cmd" ] && [ -n "$exec_file" ]; then
     die "use either --exec or --exec-file, not both"
   fi
@@ -554,7 +558,7 @@ cmd_run() {
   [ -d "$bdir" ] || die "build dir not found: $bdir (run: ks build $task --variant $variant)"
   [ "$(find "$bdir" -maxdepth 5 -type f \( -name bzImage -o -name Image -o -name zImage \) | wc -l)" -gt 0 ] ||
     die "no kernel image in $bdir (build first)"
-  local cmd=(vng --run "$bdir" --cpus "$cpus" --memory "$memory")
+  local cmd=(vng --run "$bdir" --cpus "$cpus" --memory "$memory" --user "$user")
   [ -n "$exec_cmd" ] && cmd+=(--exec "$exec_cmd")
   [ -n "$root" ] && cmd+=(--root "$root")
   local x
