@@ -36,7 +36,8 @@ Commands:
   list                              Alias for status
   build <task> [options]            Build kernel into build/<task>/<variant> using vng
       --variant <name>              Build variant directory (default: default)
-      --config <file|name>          Config fragment (repeatable; name looks in configs/)
+      --config <file|name>          Config fragment (repeatable; name looks in configs/;
+                                    changing the requested config regenerates .config)
       --configitem K=V              Config item override (repeatable)
       --compiler <gcc|clang>        Compiler (default: gcc)
       -j, --jobs <N>                Build jobs (default: KS_JOBS or nproc)
@@ -422,13 +423,31 @@ cmd_build() {
     fi
   fi
 
+  local config_fp
+  config_fp=$({
+    printf 'compiler=%s\n' "$compiler"
+    for cfg in "${resolved_cfg[@]}"; do
+      printf 'config=%s\n' "$cfg"
+      sha256sum "$cfg" | awk '{print $1}'
+    done
+    for cfg in "${items[@]}"; do
+      printf 'configitem=%s\n' "$cfg"
+    done
+  } | sha256sum | awk '{print $1}')
+
   local target="bzImage"
   local host_arch; host_arch=$(uname -m)
   if [ "$host_arch" = "aarch64" ] || [ "$host_arch" = "arm64" ]; then target="Image"; fi
 
   _ks_build_tree() {
     local source="$1" bdir="$2" label="$3" role="$4" commit="$5" branch="$6" dirty="$7"
-    local cfgcmd=(virtme-configkernel --defconfig --no-update)
+    local cfgmarker="$bdir/.ks-config-hash"
+    local need_config=0
+    if [ ! -f "$bdir/.config" ] || [ ! -f "$cfgmarker" ] || [ "$(cat "$cfgmarker" 2>/dev/null || true)" != "$config_fp" ]; then
+      need_config=1
+    fi
+    local cfgcmd=(virtme-configkernel --defconfig)
+    [ "$need_config" -eq 0 ] && cfgcmd+=(--no-update)
     for cfg in "${resolved_cfg[@]}"; do cfgcmd+=(--custom "$cfg"); done
     for cfg in "${items[@]}"; do cfgcmd+=(--configitem "$cfg"); done
     cfgcmd+=("O=$bdir" "${envs[@]}")
@@ -436,13 +455,23 @@ cmd_build() {
     if [ "$dry_run" -eq 1 ]; then
       echo "[$role] source: $source"
       echo "[$role] build : $bdir"
+      if [ "$need_config" -eq 1 ]; then
+        echo "[$role] config: regenerate (requested config differs from existing build dir)"
+      else
+        echo "[$role] config: reuse existing .config (requested config unchanged)"
+      fi
       printf '[%s] config: (cd %q &&' "$role" "$source"; printf ' %q' "${cfgcmd[@]}"; printf ')\n'
       printf '[%s] make  :' "$role"; printf ' %q' "${mkcmd[@]}"; printf '\n'
       return 0
     fi
     mkdir -p "$bdir"
-    info "configuring $task/$label"
+    if [ "$need_config" -eq 1 ]; then
+      info "configuring $task/$label (regenerating .config)"
+    else
+      info "configuring $task/$label (reusing existing .config)"
+    fi
     (cd "$source" && "${cfgcmd[@]}") || return 1
+    printf '%s\n' "$config_fp" > "$cfgmarker"
     info "building $task/$label (jobs=$jobs, compiler=$compiler) -> $bdir"
     "${mkcmd[@]}" || return 1
     local bz=""
