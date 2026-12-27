@@ -46,6 +46,11 @@ Apply the same procedure manually or through a local reviewer.
 
 ### 1. Pin the review context
 
+- Use `ks review <task>` for the review summary, commit list, and diffstat.
+- Use `ks review <task> --full` to include the complete committed diff.
+  Uncommitted changes are printed separately when present.
+- Pass `--base <ref>` when the task metadata is missing or a different
+  baseline is required.
 - Record the baseline commit and kernel version.
 - Read the full commit message and every patch in the series.
 - Check trailers such as `Fixes:` and `Signed-off-by:` against repository

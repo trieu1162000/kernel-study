@@ -33,6 +33,7 @@ Commands:
                                     Short branch names prefer the fresh origin/<branch> ref; --no-fetch uses local refs
                                     Updates task meta and removes stale build directories
   status                            Show all active tasks, dirty state, build sizes
+  list                              Alias for status
   build <task> [options]            Build kernel into build/<task>/<variant> using vng
       --variant <name>              Build variant directory (default: default)
       --config <file|name>          Config fragment (repeatable; name looks in configs/)
@@ -56,7 +57,9 @@ Commands:
       --disk <path>                 Attach disk to vng (repeatable)
       --append <arg>                Add kernel cmdline argument (repeatable)
       -- <extra args>               Extra arguments passed to vng
-  review <task> [--base <ref>]      Print review packet, commit list, diffstat, and staged review checklist
+  review <task> [--base <ref>] [--full]
+                                    Print review packet, commit list, diffstat, and staged review checklist
+                                    --full also prints the complete committed diff and uncommitted changes
   patch <task> [--base <ref>] [--subject-prefix <prefix>]
                                     Export commits (and any uncommitted diff) to patches/<task>/
                                     --subject-prefix passes through to git format-patch
@@ -83,6 +86,7 @@ Examples:
   ks run my-fix --variant default --cpus 4 --memory 4G --exec 'uname -a'
   ks run my-fix --variant kasan --cpus 4 --memory 6G --exec 'dmesg | tail'
   ks review my-fix
+  ks review my-fix --full
   ks patch my-fix
   ks patch my-fix --subject-prefix 'PATCH sched_ext/for-7.5-fixes'
   ks done my-fix
@@ -563,17 +567,18 @@ cmd_run() {
 }
 
 cmd_review() {
-  local task="" base=""
+  local task="" base="" full=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --base) [ $# -ge 2 ] || die "--base needs an argument"; base="$2"; shift 2 ;;
       --base=*) base="${1#*=}"; shift ;;
+      --full) full=1; shift ;;
       -h|--help) usage; exit 0 ;;
       -*) die "unknown review option: $1" ;;
       *) [ -z "$task" ] || die "unexpected argument: $1"; task="$1"; shift ;;
     esac
   done
-  [ -n "$task" ] || die "usage: ks review <task> [--base <ref>]"
+  [ -n "$task" ] || die "usage: ks review <task> [--base <ref>] [--full]"
   local wt; wt=$(task_wt "$task")
   local common; common=$(realpath "$(git -C "$wt" rev-parse --git-common-dir)")
   if [ -n "$base" ]; then
@@ -595,6 +600,18 @@ cmd_review() {
   echo
   echo "Diffstat:"
   git -C "$wt" diff --stat "$base"..HEAD
+  if [ "$full" -eq 1 ]; then
+    echo
+    echo "Full diff:"
+    git -C "$wt" diff --patch --find-renames "$base" HEAD
+    local dirty
+    dirty=$(git -C "$wt" status --porcelain | wc -l)
+    if [ "$dirty" -gt 0 ]; then
+      echo
+      echo "Uncommitted diff:"
+      git -C "$wt" diff --patch --find-renames HEAD
+    fi
+  fi
   echo
   echo "Review workflow: $KS_ROOT/docs/review-workflow.md"
   cat <<'EOF'
