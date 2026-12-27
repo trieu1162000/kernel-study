@@ -58,6 +58,10 @@ build configuration were booted.
 - `--root PATH`: boot with a specific root filesystem or chroot.
 - `--append "ARG"`: add a kernel command-line option.
 
+If the requested `ks run` variant has not been built, the error lists the
+available variants that contain a kernel image. A missing value for
+`--variant` prints the same choices.
+
 Pass the build directory (not only `arch/x86/boot/bzImage`) to `vng --run` so
 the guest can load modules produced in the same build. Avoid `--rw`, which
 exposes the host root filesystem read-write. Prefer `--rwdir` for controlled
