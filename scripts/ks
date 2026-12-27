@@ -514,12 +514,40 @@ cmd_build() {
   fi
 }
 
+run_variants() {
+  local task="$1" dir
+  local -a variants=()
+  for dir in "$KS_BUILD/$task"/*; do
+    [ -d "$dir" ] || continue
+    if find "$dir" -maxdepth 5 -type f \
+      \( -name bzImage -o -name Image -o -name zImage \) -print -quit | grep -q .; then
+      variants+=("$(basename "$dir")")
+    fi
+  done
+  if [ ${#variants[@]} -gt 0 ]; then
+    printf '%s' "${variants[*]}"
+  else
+    printf 'none'
+  fi
+}
+
 cmd_run() {
-  local task="" variant="default" cpus="4" memory="4G" user="root" exec_cmd="" exec_file="" root="" append=() rwdirs=() disks=() extra=()
+  local task="" variant="default" cpus="4" memory="4G" user="root" exec_cmd="" exec_file="" root="" available="" append=() rwdirs=() disks=() extra=()
   while [ $# -gt 0 ]; do
     case "$1" in
-      --variant) [ $# -ge 2 ] || die "--variant needs an argument"; variant="$2"; shift 2 ;;
-      --variant=*) variant="${1#*=}"; shift ;;
+      --variant)
+        if [ $# -lt 2 ] || [[ "$2" == --* || "$2" == -m ]]; then
+          available=$(run_variants "$task")
+          die "--variant needs an argument. Available built variants for ${task:-task}: $available"
+        fi
+        variant="$2"; shift 2 ;;
+      --variant=*)
+        variant="${1#*=}"
+        if [ -z "$variant" ]; then
+          available=$(run_variants "$task")
+          die "--variant needs an argument. Available built variants for ${task:-task}: $available"
+        fi
+        shift ;;
       --cpus) [ $# -ge 2 ] || die "--cpus needs an argument"; cpus="$2"; shift 2 ;;
       --cpus=*) cpus="${1#*=}"; shift ;;
       --memory|-m) [ $# -ge 2 ] || die "--memory needs an argument"; memory="$2"; shift 2 ;;
@@ -555,9 +583,10 @@ cmd_run() {
   fi
   task_wt "$task" >/dev/null
   local bdir="$KS_BUILD/$task/$variant"
-  [ -d "$bdir" ] || die "build dir not found: $bdir (run: ks build $task --variant $variant)"
+  available=$(run_variants "$task")
+  [ -d "$bdir" ] || die "build dir not found: $bdir. Available built variants for $task: $available (run: ks build $task --variant $variant)"
   [ "$(find "$bdir" -maxdepth 5 -type f \( -name bzImage -o -name Image -o -name zImage \) | wc -l)" -gt 0 ] ||
-    die "no kernel image in $bdir (build first)"
+    die "no kernel image in $bdir. Available built variants for $task: $available (build this variant first)"
   local cmd=(vng --run "$bdir" --cpus "$cpus" --memory "$memory" --user "$user")
   [ -n "$exec_cmd" ] && cmd+=(--exec "$exec_cmd")
   [ -n "$root" ] && cmd+=(--root "$root")
