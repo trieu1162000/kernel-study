@@ -94,10 +94,15 @@ The interactive command automatically:
 
 1. starts `scx_p2dq` in the guest background
 2. waits for `/sys/kernel/sched_ext/state` to become `enabled`
-3. opens an interactive guest shell with `SCX_BIN`, `SCX_SCHED`, and
-   `SCX_KERNEL_CONFIG` exported
+3. opens an interactive guest shell in a PTY with `SCX_BIN`, `SCX_SCHED`,
+   and `SCX_KERNEL_CONFIG` exported and `LANG`/`LC_ALL` set to `C.UTF-8`
 4. stops the scheduler and verifies `disabled` when you exit the shell using
    `exit` or `Ctrl-D`
+
+The PTY provides normal line editing, Tab completion, and UTF-8 input for
+Vietnamese and other non-ASCII text. Toggle any host input method to English
+while typing shell commands, because a composition method such as Telex can
+transform words before the guest receives them.
 
 For an automated workload test with a clean start and shutdown check:
 

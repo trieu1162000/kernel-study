@@ -955,8 +955,14 @@ ops=$(cat /sys/kernel/sched_ext/root/ops 2>/dev/null || echo unknown)
 echo "ks scx: state=enabled ops=$ops pid=$SCX_PID log=$LOG"
 echo "ks scx: interactive shell active; exit the shell to stop the scheduler"
 export PS1='ks-scx# '
+export LANG=C.UTF-8
+export LC_ALL=C.UTF-8
 set +e
-bash --norc -i
+if command -v script >/dev/null 2>&1; then
+  script -qfec 'exec bash --norc -i' /dev/null
+else
+  bash --norc -i
+fi
 shell_rc=$?
 set -e
 stop_sched
