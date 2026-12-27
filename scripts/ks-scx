@@ -64,6 +64,7 @@ Commands:
       --profile <name>              Binary profile subdir (default: release)
       --cpus <N>                    Guest CPUs (default: 4)
       --memory <size>               Guest memory (default: 4G)
+      --user <name>                 Guest shell or custom command user (default: root)
       --sched-args <str>            Extra flags for interactive auto-start
       --ready-timeout <sec>         Seconds to wait for state=enabled (default: 20)
       --script <file>               Script file executed inside the guest
@@ -811,7 +812,7 @@ EOF
 
 cmd_run() {
   local sched="" kernel="" variant="default" src_spec="" explicit_bin="" use_base=0 profile="release"
-  local cpus="4" memory="4G" script_file="" exec_cmd=""
+  local cpus="4" memory="4G" script_file="" exec_cmd="" guest_user="root"
   local sched_args="" ready_timeout="20"
   local rwdirs=() appends=()
   while [ $# -gt 0 ]; do
@@ -831,6 +832,8 @@ cmd_run() {
       --cpus=*) cpus="${1#*=}"; shift ;;
       -m|--memory) [ $# -ge 2 ] || die "$1 needs an argument"; memory="$2"; shift 2 ;;
       --memory=*) memory="${1#*=}"; shift ;;
+      --user) [ $# -ge 2 ] || die "--user needs an argument"; guest_user="$2"; shift 2 ;;
+      --user=*) guest_user="${1#*=}"; shift ;;
       --sched-args) [ $# -ge 2 ] || die "--sched-args needs an argument"; sched_args="$2"; shift 2 ;;
       --sched-args=*) sched_args="${1#*=}"; shift ;;
       --ready-timeout) [ $# -ge 2 ] || die "--ready-timeout needs an argument"; ready_timeout="$2"; shift 2 ;;
@@ -850,6 +853,8 @@ cmd_run() {
   done
   [ -n "$sched" ] || die "usage: ks scx run <sched> --kernel <task> (--script <file> | --exec <cmd>)"
   [ -n "$kernel" ] || die "missing --kernel <task>"
+  [ -n "$guest_user" ] || die "--user must not be empty"
+  id -u "$guest_user" >/dev/null 2>&1 || die "unknown user: $guest_user"
   if [ "$use_base" -eq 1 ] && [ -n "$explicit_bin" ]; then
     die "use either --base or --bin, not both"
   fi
@@ -887,6 +892,7 @@ cmd_run() {
     echo "export SCX_BIN=$(printf '%q' "$bin")"
     echo "export SCX_SCHED=$(printf '%q' "$sched")"
     echo "export SCX_KERNEL_CONFIG=$(printf '%q' "$kcfg")"
+    echo "GUEST_USER=$(printf '%q' "$guest_user")"
     if [ "$interactive" -eq 0 ]; then
       if [ -n "$script_file" ]; then
         echo "exec bash $(printf '%q' "$script_file")"
@@ -953,16 +959,24 @@ if [ "$ENABLED" -ne 1 ]; then
 fi
 ops=$(cat /sys/kernel/sched_ext/root/ops 2>/dev/null || echo unknown)
 echo "ks scx: state=enabled ops=$ops pid=$SCX_PID log=$LOG"
-echo "ks scx: interactive shell active; exit the shell to stop the scheduler"
+echo "ks scx: interactive shell active as user=$GUEST_USER; exit the shell to stop the scheduler"
 KERNEL_REL=$(uname -r)
 export PS1="${KERNEL_REL} - ${SCX_SCHED} [\w]# "
 export LANG=C.UTF-8
 export LC_ALL=C.UTF-8
+shell_cmd='exec bash --norc -i'
+if [ "$GUEST_USER" != "root" ]; then
+  user_home=$(getent passwd "$GUEST_USER" | cut -d: -f6 || true)
+  export HOME="${user_home:-/home/$GUEST_USER}"
+  export USER="$GUEST_USER"
+  export LOGNAME="$GUEST_USER"
+  shell_cmd="exec runuser -u $(printf '%q' "$GUEST_USER") -m -- bash --norc -i"
+fi
 set +e
 if command -v script >/dev/null 2>&1; then
-  script -qfec 'exec bash --norc -i' /dev/null
+  script -qfec "$shell_cmd" /dev/null
 else
-  bash --norc -i
+  bash -c "$shell_cmd"
 fi
 shell_rc=$?
 set -e
@@ -984,6 +998,9 @@ INTERACTIVE_EOF
   chmod +x "$wrapper"
 
   local rcmd=("$KS_ROOT/scripts/ks" run "$kernel" --variant "$variant" --cpus "$cpus" --memory "$memory" --exec-file "$wrapper")
+  if [ "$interactive" -eq 0 ] && [ "$guest_user" != "root" ]; then
+    rcmd+=(--user "$guest_user")
+  fi
   local x
   for x in "${rwdirs[@]}"; do rcmd+=(--rwdir "$x"); done
   for x in "${appends[@]}"; do rcmd+=(--append "$x"); done

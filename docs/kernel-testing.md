@@ -92,12 +92,17 @@ ks scx run scx_p2dq --kernel my-fix
 
 The interactive command automatically:
 
-1. starts `scx_p2dq` in the guest background
+1. starts `scx_p2dq` as root in the guest background
 2. waits for `/sys/kernel/sched_ext/state` to become `enabled`
 3. opens an interactive guest shell in a PTY with `SCX_BIN`, `SCX_SCHED`,
    and `SCX_KERNEL_CONFIG` exported and `LANG`/`LC_ALL` set to `C.UTF-8`
 4. stops the scheduler and verifies `disabled` when you exit the shell using
    `exit` or `Ctrl-D`
+
+`--user <name>` opens the interactive shell as that guest user while the
+scheduler continues to start as root, which is required to load sched_ext.
+In `--script` and `--exec` mode, `--user <name>` runs the custom command as
+that user. The `--user` default is `root`.
 
 The interactive prompt shows the running kernel release, scheduler name, and
 current directory, for example `7.4.0-virtme - scx_p2dq [\w]#` (with `\w`
@@ -152,6 +157,8 @@ Additional useful options:
 - `--sched-args '<flags>'`: pass flags to the scheduler in interactive
   auto-start or in `ks scx test`.
 - `--ready-timeout <sec>`: bound the wait for `state=enabled` (default 20).
+- `--user <name>`: choose the interactive shell or custom command user,
+  default `root`.
 - `--profile <name>`: choose the Cargo profile, default `release`.
 - `--src <path|name>`: override workspace auto-resolution.
 - `--bin <path>`: use an explicit scheduler binary instead of staged lookup.
