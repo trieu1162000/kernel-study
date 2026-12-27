@@ -183,6 +183,7 @@ checkout and `ks scx review` to inspect the diff before building.
 
 ```bash
 ks scx review scx-dev
+ks scx review scx-dev --branch <branch>
 ks scx review scx-dev --base upstream/main --full
 ks scx switch scx-dev <branch>
 ks scx switch <branch> --src scx-dev
@@ -190,9 +191,11 @@ ks scx switch <branch> --src scx-dev --autostash
 ```
 
 `ks scx review` resolves a workspace name, scheduler crate name, or path and
-prints the branch, base commit, commits under review, and diffstat. Its default
-base is the merge-base with `upstream/main`, `origin/main`, or `main`, and
-`--base <ref>` selects an explicit base.
+prints the branch, base commit, commits under review, and diffstat. By default
+it reviews the branch checked out in that workspace. `--branch <branch>`
+reviews another local branch or ref read-only without switching the worktree.
+Its default base is the merge-base with `upstream/main`, `origin/main`, or
+`main`, and `--base <ref>` selects an explicit base.
 
 `ks scx switch` switches to an existing local branch or creates a local
 tracking branch from the matching `upstream` or `origin` remote branch. It

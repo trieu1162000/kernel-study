@@ -35,6 +35,7 @@ Commands:
                                     Print review packet, commit list, diffstat, and staged review checklist
       --src <path|name>             Override workspace auto-resolution
       --base <ref>                  Base ref (default: merge-base with upstream/main or origin/main)
+      --branch <branch>             Review a branch or ref without switching the worktree
       --full                        Include full committed diff and uncommitted changes
   switch <branch> [options]         Switch branch in the selected scx workspace
   switch <workspace> <branch> [options]
@@ -550,13 +551,15 @@ resolve_scx_review_src() {
 }
 
 cmd_review() {
-  local target="" src_spec="" explicit_base="" full=0
+  local target="" src_spec="" explicit_base="" branch_arg="" full=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --src) [ $# -ge 2 ] || die "--src needs an argument"; src_spec="$2"; shift 2 ;;
       --src=*) src_spec="${1#*=}"; shift ;;
       --base) [ $# -ge 2 ] || die "--base needs an argument"; explicit_base="$2"; shift 2 ;;
       --base=*) explicit_base="${1#*=}"; shift ;;
+      --branch) [ $# -ge 2 ] || die "--branch needs an argument"; branch_arg="$2"; shift 2 ;;
+      --branch=*) branch_arg="${1#*=}"; shift ;;
       --full) full=1; shift ;;
       -h|--help) usage; exit 0 ;;
       -*) die "unknown review option: $1" ;;
@@ -566,8 +569,24 @@ cmd_review() {
 
   local src; src=$(resolve_scx_review_src "$target" "$src_spec")
   git -C "$src" rev-parse --git-dir >/dev/null 2>&1 || die "not a git repository: $src"
-  local branch; branch=$(git -C "$src" branch --show-current 2>/dev/null || true)
-  [ -n "$branch" ] || branch="detached"
+  local current_branch; current_branch=$(git -C "$src" branch --show-current 2>/dev/null || true)
+  [ -n "$current_branch" ] || current_branch="detached"
+
+  local head branch
+  local current_head; current_head=$(git -C "$src" rev-parse HEAD)
+  if [ -n "$branch_arg" ]; then
+    if git -C "$src" show-ref --verify --quiet "refs/heads/$branch_arg"; then
+      head=$(git -C "$src" rev-parse --verify "refs/heads/$branch_arg^{commit}") ||
+        die "cannot resolve branch: $branch_arg"
+    else
+      head=$(git -C "$src" rev-parse --verify "${branch_arg}^{commit}" 2>/dev/null) ||
+        die "branch or ref not found in $src: $branch_arg"
+    fi
+    branch="$branch_arg"
+  else
+    head="$current_head"
+    branch="$current_branch"
+  fi
 
   local base="" base_label=""
   if [ -n "$explicit_base" ]; then
@@ -578,7 +597,7 @@ cmd_review() {
     local ref
     for ref in upstream/main origin/main main; do
       if git -C "$src" rev-parse --verify "${ref}^{commit}" >/dev/null 2>&1; then
-        base=$(git -C "$src" merge-base HEAD "$ref" 2>/dev/null || true)
+        base=$(git -C "$src" merge-base "$head" "$ref" 2>/dev/null || true)
         if [ -n "$base" ]; then
           base_label="$ref"
           break
@@ -586,37 +605,41 @@ cmd_review() {
       fi
     done
     if [ -z "$base" ]; then
-      if base=$(git -C "$src" rev-parse --verify "HEAD~1^{commit}" 2>/dev/null); then
+      if base=$(git -C "$src" rev-parse --verify "${head}~1^{commit}" 2>/dev/null); then
         base_label="HEAD~1"
       else
-        base=$(git -C "$src" rev-parse HEAD)
+        base="$head"
         base_label="HEAD"
       fi
     fi
   fi
 
-  local head; head=$(git -C "$src" rev-parse HEAD)
   echo "workspace : $(basename "$src")"
   echo "src       : $src"
   echo "branch    : $branch"
+  if [ "$head" != "$current_head" ]; then
+    echo "current   : $current_branch"
+  fi
   echo "base      : $(git -C "$src" rev-parse --short "$base") $base ($base_label)"
   echo "head      : $(git -C "$src" rev-parse --short "$head") $head"
   echo
   echo "Commits under review:"
-  git -C "$src" log --oneline "$base"..HEAD
+  git -C "$src" log --oneline "$base".."$head"
   echo
   echo "Diffstat:"
-  git -C "$src" diff --stat "$base"..HEAD
+  git -C "$src" diff --stat "$base" "$head"
   if [ "$full" -eq 1 ]; then
     echo
     echo "Full diff:"
-    git -C "$src" diff --patch --find-renames "$base" HEAD
-    local dirty
-    dirty=$(git -C "$src" status --porcelain | wc -l)
-    if [ "$dirty" -gt 0 ]; then
-      echo
-      echo "Uncommitted diff:"
-      git -C "$src" diff --patch --find-renames HEAD
+    git -C "$src" diff --patch --find-renames "$base" "$head"
+    if [ "$head" = "$current_head" ]; then
+      local dirty
+      dirty=$(git -C "$src" status --porcelain | wc -l)
+      if [ "$dirty" -gt 0 ]; then
+        echo
+        echo "Uncommitted diff:"
+        git -C "$src" diff --patch --find-renames "$head"
+      fi
     fi
   fi
   echo
