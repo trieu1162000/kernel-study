@@ -36,6 +36,12 @@ Commands:
       --src <path|name>             Override workspace auto-resolution
       --base <ref>                  Base ref (default: merge-base with upstream/main or origin/main)
       --full                        Include full committed diff and uncommitted changes
+  switch <branch> [options]         Switch branch in the selected scx workspace
+  switch <workspace> <branch> [options]
+                                    Switch branch with the workspace named explicitly
+      --src <path|name>             Workspace path or name (alternative to positional workspace)
+      --autostash                   Preserve tracked uncommitted changes across switch
+      -n, --dry-run                 Print git commands without switching
   build <sched> [options] [-- ...]  Build a scheduler crate with cargo
       --src <path|name>             Cargo workspace path or name under studies/sched_ext/scx/
       --profile <name>              Cargo profile: release (default), debug, or custom
@@ -633,6 +639,129 @@ rerun ks scx review. Do not push or send patches without explicit approval.
 EOF
 }
 
+cmd_switch() {
+  local branch="" src_spec="" autostash=0 dry_run=0
+  local positional=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --src) [ $# -ge 2 ] || die "--src needs an argument"; src_spec="$2"; shift 2 ;;
+      --src=*) src_spec="${1#*=}"; shift ;;
+      --autostash) autostash=1; shift ;;
+      -n|--dry-run) dry_run=1; shift ;;
+      -h|--help) usage; exit 0 ;;
+      --) shift; positional+=("$@"); break ;;
+      -*) die "unknown switch option: $1" ;;
+      *) positional+=("$1"); shift ;;
+    esac
+  done
+  if [ "${#positional[@]}" -eq 1 ]; then
+    branch="${positional[0]}"
+  elif [ "${#positional[@]}" -eq 2 ]; then
+    [ -z "$src_spec" ] || die "unexpected positional workspace: ${positional[0]}"
+    src_spec="${positional[0]}"
+    branch="${positional[1]}"
+  elif [ "${#positional[@]}" -eq 0 ]; then
+    die "usage: ks scx switch <branch> [--src <path|name>] [--autostash]"
+  else
+    die "unexpected argument: ${positional[2]}"
+  fi
+  [ -n "$branch" ] || die "missing branch name"
+  git check-ref-format --branch "$branch" >/dev/null 2>&1 ||
+    die "invalid branch name: $branch"
+
+  local src; src=$(resolve_scx_src "$src_spec")
+  git -C "$src" rev-parse --git-dir >/dev/null 2>&1 || die "not a git repository: $src"
+  local name; name=$(basename "$src")
+
+  local old_branch old_head
+  old_branch=$(git -C "$src" branch --show-current 2>/dev/null || true)
+  [ -n "$old_branch" ] || old_branch="detached"
+  old_head=$(git -C "$src" rev-parse --short HEAD)
+  if [ "$old_branch" = "$branch" ]; then
+    info "$name is already on branch $branch ($old_head)"
+    return 0
+  fi
+
+  local target_mode="" target_remote=""
+  if git -C "$src" show-ref --verify --quiet "refs/heads/$branch"; then
+    target_mode="local"
+  else
+    local remote
+    for remote in upstream origin; do
+      git -C "$src" remote | grep -qx "$remote" || continue
+      if git -C "$src" show-ref --verify --quiet "refs/remotes/$remote/$branch"; then
+        target_mode="track"
+        target_remote="$remote"
+        break
+      fi
+    done
+  fi
+  [ "$target_mode" = "local" ] || [ -n "$target_remote" ] ||
+    die "branch not found in $src: $branch (local or remote upstream/origin)"
+
+  local dirty=0
+  [ -n "$(git -C "$src" status --porcelain --untracked-files=no)" ] && dirty=1
+  if [ "$dirty" -eq 1 ] && [ "$autostash" -eq 0 ] && [ "$dry_run" -eq 0 ]; then
+    die "tracked uncommitted changes in $src. Commit them or pass --autostash."
+  fi
+
+  local switch_action
+  if [ "$target_mode" = "local" ]; then
+    switch_action="switch $branch"
+  else
+    switch_action="switch -c $branch --track $target_remote/$branch"
+  fi
+
+  if [ "$dry_run" -eq 1 ]; then
+    echo "src    : $src"
+    echo "branch : $old_branch -> $branch ($target_mode${target_remote:+ $target_remote/$branch})"
+    if [ "$dirty" -eq 1 ] && [ "$autostash" -eq 1 ]; then
+      echo "stash  : git -C $src stash push -m 'ks scx switch autostash'"
+    else
+      echo "stash  : (not needed)"
+    fi
+    echo "action : git -C $src $switch_action"
+    return 0
+  fi
+
+  local stash_made=0
+  if [ "$dirty" -eq 1 ] && [ "$autostash" -eq 1 ]; then
+    git -C "$src" stash push -m "ks scx switch autostash" >/dev/null ||
+      die "failed to stash tracked changes"
+    stash_made=1
+  fi
+
+  if [ "$target_mode" = "local" ]; then
+    if ! git -C "$src" switch "$branch"; then
+      if [ "$stash_made" -eq 1 ]; then
+        git -C "$src" stash pop >/dev/null 2>&1 || true
+      fi
+      die "failed to switch $name to branch $branch"
+    fi
+  else
+    if ! git -C "$src" switch -c "$branch" --track "$target_remote/$branch"; then
+      if [ "$stash_made" -eq 1 ]; then
+        git -C "$src" stash pop >/dev/null 2>&1 || true
+      fi
+      die "failed to create and switch $name to branch $branch from $target_remote/$branch"
+    fi
+  fi
+
+  if [ "$stash_made" -eq 1 ]; then
+    if ! git -C "$src" stash pop >/dev/null 2>&1; then
+      echo "ks scx: warning: autostash pop conflicted; stash kept (git -C $src stash list)" >&2
+    fi
+  fi
+
+  local new_head new_branch
+  new_head=$(git -C "$src" rev-parse --short HEAD)
+  new_branch=$(git -C "$src" branch --show-current 2>/dev/null || echo detached)
+  info "switched $name: $old_branch ($old_head) -> $new_branch ($new_head)"
+  if [ -d "$KS_BUILD_SCX/$name" ]; then
+    info "note: staged binaries under $KS_BUILD_SCX/$name may be stale on the new branch; rebuild before test/run"
+  fi
+}
+
 cmd_build() {
   local sched="" src_spec="" profile="release" target_dir_arg="" jobs="" dry_run=0
   local with_base=0 explicit_base=""
@@ -1181,6 +1310,7 @@ case "$cmd" in
   status|list) cmd_status "$@" ;;
   rebase|sync) cmd_rebase "$@" ;;
   review) cmd_review "$@" ;;
+  switch) cmd_switch "$@" ;;
   build) cmd_build "$@" ;;
   test) cmd_test "$@" ;;
   run) cmd_run "$@" ;;
