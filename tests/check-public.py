@@ -63,7 +63,10 @@ MESSAGE_TEXT = re.compile(
 )
 MESSAGE_INTERNAL_CODES = re.compile(r"\b(?:M[0-9]|C[1-4][aAbB]?|W[1-4])\b")
 SUBJECT_RE = re.compile(r"^(Revert \".*\"|[a-z0-9][a-z0-9_./-]*: [A-Z0-9].*)$")
-BODY_SKIP_RE = re.compile(r"^https?://")
+BODY_SKIP_RE = re.compile(
+    r"^(?:https?://|Co-authored-by: .+ <[^<>]+>|Agent-Logs-Url: https?://\S+)$",
+    re.IGNORECASE,
+)
 
 
 def git_files() -> list[str]:
