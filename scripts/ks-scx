@@ -22,7 +22,7 @@ Usage: ks scx <command> [args]
 Build and test sched_ext userspace schedulers against kernels managed by ks.
 
 Commands:
-  status                            List scx Cargo workspaces and built binaries
+  status, list                      List scx Cargo workspaces and built binaries
   rebase, sync [options]            Fetch upstream branch and rebase current scx branch
       --src <path|name>             Cargo workspace path or name under studies/sched_ext/scx/
       --base <ref>                  Target ref (default: <remote>/main)
@@ -342,8 +342,9 @@ EOF
 }
 
 cmd_status() {
-  printf '%-22s %-28s %6s %11s %10s\n' WORKSPACE BRANCH DIRTY CARGO_CACHE STAGED
-  local d name branch dirty cache staged t
+  printf '%-26s %-30s %6s %11s %10s\n' WORKSPACE BRANCH DIRTY CARGO_CACHE STAGED
+  local d name branch dirty cache staged t nr_workspaces=0
+  local cache_dirs=()
   if [ -d "$KS_SCX_STUDIES" ]; then
     for d in "$KS_SCX_STUDIES"/*; do
       [ -d "$d" ] && [ -f "$d/Cargo.toml" ] || continue
@@ -358,7 +359,7 @@ cmd_status() {
       cache="-"
       local tdirs=()
       for t in "$d"/target "$d"/target-*; do
-        [ -d "$t" ] && tdirs+=("$t")
+        [ -d "$t" ] && tdirs+=("$t") && cache_dirs+=("$t")
       done
       if [ "${#tdirs[@]}" -gt 0 ]; then
         cache=$(du -shc "${tdirs[@]}" 2>/dev/null | tail -1 | cut -f1 || echo "-")
@@ -367,9 +368,20 @@ cmd_status() {
       if [ -d "$KS_BUILD_SCX/$name" ]; then
         staged=$(du -sh "$KS_BUILD_SCX/$name" 2>/dev/null | cut -f1 || echo "-")
       fi
-      printf '%-22s %-28s %6s %11s %10s\n' "$name" "$branch" "$dirty" "$cache" "$staged"
+      printf '%-26s %-30s %6s %11s %10s\n' "$name" "$branch" "$dirty" "$cache" "$staged"
+      nr_workspaces=$((nr_workspaces + 1))
     done
   fi
+  local cache_total="-"
+  if [ "${#cache_dirs[@]}" -gt 0 ]; then
+    cache_total=$(du -shc "${cache_dirs[@]}" 2>/dev/null | tail -1 | cut -f1 || echo "-")
+  fi
+  local staged_total="-"
+  if [ -d "$KS_BUILD_SCX" ]; then
+    staged_total=$(du -sh "$KS_BUILD_SCX" 2>/dev/null | cut -f1 || echo "-")
+  fi
+  echo
+  echo "workspaces: $nr_workspaces  cargo caches: $cache_total  staged: $staged_total"
   echo
   echo "Staged binaries ($KS_BUILD_SCX):"
   local bins=()

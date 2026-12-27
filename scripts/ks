@@ -32,8 +32,7 @@ Commands:
                                     Rebase task commits unless --reset; --autostash preserves dirty worktree
                                     Short branch names prefer the fresh origin/<branch> ref; --no-fetch uses local refs
                                     Updates task meta and removes stale build directories
-  status                            Show all active tasks, dirty state, build sizes
-  list                              Alias for status
+  status, list                      Show all active tasks, dirty state, build sizes
   build <task> [options]            Build kernel into build/<task>/<variant> using vng
       --variant <name>              Build variant directory (default: default)
       --config <file|name>          Config fragment (repeatable; name looks in configs/;
@@ -351,7 +350,7 @@ PY
 
 cmd_status() {
   local d task branch dirty bsize total_build bz
-  printf '%-26s %-30s %6s %10s %s\n' TASK BRANCH DIRTY BUILD BZIMAGE
+  printf '%-26s %-30s %6s %11s %s\n' TASK BRANCH DIRTY BUILD BZIMAGE
   for d in "$KS_SRC"/*; do
     [ -d "$d" ] || continue
     task=$(basename "$d")
@@ -361,7 +360,7 @@ cmd_status() {
     [ -n "$bsize" ] || bsize="-"
     bz=$(find "$KS_BUILD/$task" -type f \( -path '*/arch/x86/boot/bzImage' -o -path '*/arch/arm64/boot/Image' \) 2>/dev/null | head -1)
     [ -n "$bz" ] || bz="-"
-    printf '%-26s %-30s %6s %10s %s\n' "$task" "$branch" "$dirty" "$bsize" "$bz"
+    printf '%-26s %-30s %6s %11s %s\n' "$task" "$branch" "$dirty" "$bsize" "$bz"
   done
   total_build=$(du -sh "$KS_BUILD" 2>/dev/null | cut -f1 || true)
   echo
