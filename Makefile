@@ -8,6 +8,7 @@ all: check
 
 check: check-links check-public
 	@python3 -m py_compile tests/check-links.py tests/check-public.py tests/check-commit-msg.py
+	@python3 tests/test-check-public.py
 	@echo "static checks passed"
 
 check-public:
