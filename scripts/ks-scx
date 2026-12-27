@@ -23,7 +23,8 @@ Build and test sched_ext userspace schedulers against kernels managed by ks.
 
 Commands:
   status, list                      List scx Cargo workspaces and built binaries
-  rebase, sync [options]            Fetch upstream branch and rebase current scx branch
+  rebase, sync [<workspace|sched>] [options]
+                                    Fetch upstream branch and rebase current scx branch
       --src <path|name>             Cargo workspace path or name under studies/sched_ext/scx/
       --base <ref>                  Target ref (default: <remote>/main)
       --remote <name>               Remote to fetch (default: upstream, else origin)
@@ -97,7 +98,8 @@ Environment:
 
 Examples:
   ks scx status
-  ks scx rebase --src <workspace>
+  ks scx rebase <workspace>
+  ks scx rebase --src <workspace> --base upstream/main --autostash
   ks scx build scx_lavd --src <workspace>
   ks scx build scx_lavd --src <workspace> --with-base
   ks scx test scx_lavd --src <workspace> --base --kernel <task> --variant repro
@@ -433,7 +435,7 @@ cmd_status() {
 }
 
 cmd_rebase() {
-  local src_spec="" explicit_base="" explicit_remote="" fetch=1 autostash=0 reset=0 dry_run=0
+  local target="" src_spec="" explicit_base="" explicit_remote="" fetch=1 autostash=0 reset=0 dry_run=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --src) [ $# -ge 2 ] || die "--src needs an argument"; src_spec="$2"; shift 2 ;;
@@ -449,11 +451,16 @@ cmd_rebase() {
       -n|--dry-run) dry_run=1; shift ;;
       -h|--help) usage; exit 0 ;;
       -*) die "unknown rebase option: $1" ;;
-      *) die "unexpected argument for rebase: $1" ;;
+      *) [ -z "$target" ] || die "unexpected argument for rebase: $1"; target="$1"; shift ;;
     esac
   done
 
-  local src; src=$(resolve_scx_src "$src_spec")
+  local src
+  if [ -n "$target" ]; then
+    src=$(resolve_scx_review_src "$target" "$src_spec")
+  else
+    src=$(resolve_scx_src "$src_spec")
+  fi
   git -C "$src" rev-parse --git-dir >/dev/null 2>&1 || die "not a git repository: $src"
   local branch
   branch=$(git -C "$src" branch --show-current 2>/dev/null || true)

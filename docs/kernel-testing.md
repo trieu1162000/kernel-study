@@ -213,6 +213,25 @@ refuses tracked uncommitted changes unless `--autostash` is passed, and
 `--dry-run` prints the planned commands. Staged binaries are not rebuilt by a
 switch, so rebuild with `ks scx build` before testing a different branch.
 
+### Rebase an scx workspace branch
+
+`ks scx rebase` and its `sync` alias rebase the branch currently checked out in
+one workspace onto the upstream target branch. A positional workspace name or
+`--src` selects the workspace. The default target is `<remote>/main`, using
+`upstream` when present and otherwise `origin`. Pass `--base <ref>` to choose
+another target, `--no-fetch` to use local refs, `--autostash` to preserve
+tracked changes, or `--reset` to hard-reset instead of rebasing.
+
+```bash
+ks scx rebase scx-dev --base upstream/main --autostash
+ks scx rebase --src scx-dev --base upstream/main --no-fetch --dry-run
+ks scx sync scx-dev --base origin/main
+```
+
+`ks scx rebase` refuses detached HEAD and tracked uncommitted changes unless
+`--autostash` is given. To rebase another branch in the single-worktree
+workflow, switch to it first with `ks scx switch`.
+
 ### Kernel config for sched_ext
 
 Use `configs/scx.config` for the kernel when testing `sched_ext` and
