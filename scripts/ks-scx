@@ -31,12 +31,15 @@ Commands:
       --autostash                   Preserve tracked uncommitted changes across rebase/reset
       --reset                       Hard-reset current branch to target ref instead of rebasing
       -n, --dry-run                 Print fetch and rebase/reset commands without running
-  review <workspace|sched> [options]
+  review <workspace|sched> [<branch>] [options]
                                     Print review packet, commit list, diffstat, and staged review checklist
       --src <path|name>             Override workspace auto-resolution
       --base <ref>                  Base ref (default: merge-base with upstream/main or origin/main)
       --branch <branch>             Review a branch or ref without switching the worktree
       --full                        Include full committed diff and uncommitted changes
+  branches [<workspace|sched>] [options]
+                                    List local branches with current marker, head, ahead count, subject
+      --src <path|name>             Override workspace auto-resolution
   switch <branch> [options]         Switch branch in the selected scx workspace
   switch <workspace> <branch> [options]
                                     Switch branch with the workspace named explicitly
@@ -103,6 +106,8 @@ Examples:
   ks scx test scx_lavd --src <workspace> --kernel <task> --variant repro \
     --cpus 4 --memory 2G --sched-args '--balanced --stats 1' \
     --workload 'stress-ng --cpu 4 --timeout 3s'
+  ks scx branches scx-dev
+  ks scx review scx-dev <branch>
   ks scx run scx_lavd --src <workspace> --kernel <task> --script bench.sh
   ks scx run scx_p2dq --src <workspace> --kernel <task>
 EOF
@@ -354,16 +359,18 @@ EOF
 }
 
 cmd_status() {
-  printf '%-26s %-30s %6s %11s %10s\n' WORKSPACE BRANCH DIRTY CARGO_CACHE STAGED
-  local d name branch dirty cache staged t nr_workspaces=0
+  printf '%-26s %-30s %8s %6s %11s %10s\n' WORKSPACE BRANCH BRANCHES DIRTY CARGO_CACHE STAGED
+  local d name branch nbranches dirty cache staged t nr_workspaces=0
   local cache_dirs=()
   if [ -d "$KS_SCX_STUDIES" ]; then
     for d in "$KS_SCX_STUDIES"/*; do
       [ -d "$d" ] && [ -f "$d/Cargo.toml" ] || continue
       name=$(basename "$d")
+      nbranches="-"
       if git -C "$d" rev-parse --git-dir >/dev/null 2>&1; then
         branch=$(git -C "$d" branch --show-current 2>/dev/null || echo detached)
         dirty=$(git -C "$d" status --porcelain 2>/dev/null | wc -l)
+        nbranches=$(git -C "$d" for-each-ref --format='%(refname)' refs/heads | wc -l)
       else
         branch="-"
         dirty="0"
@@ -380,7 +387,7 @@ cmd_status() {
       if [ -d "$KS_BUILD_SCX/$name" ]; then
         staged=$(du -sh "$KS_BUILD_SCX/$name" 2>/dev/null | cut -f1 || echo "-")
       fi
-      printf '%-26s %-30s %6s %11s %10s\n' "$name" "$branch" "$dirty" "$cache" "$staged"
+      printf '%-26s %-30s %8s %6s %11s %10s\n' "$name" "$branch" "$nbranches" "$dirty" "$cache" "$staged"
       nr_workspaces=$((nr_workspaces + 1))
     done
   fi
@@ -529,6 +536,20 @@ cmd_rebase() {
   info "done: $branch @ $head_short ($ahead commit(s) ahead of $SCX_TARGET_REF)"
 }
 
+find_scx_default_base() {
+  local src="$1" head="$2" ref base
+  for ref in upstream/main origin/main main; do
+    if git -C "$src" rev-parse --verify "${ref}^{commit}" >/dev/null 2>&1; then
+      base=$(git -C "$src" merge-base "$head" "$ref" 2>/dev/null || true)
+      if [ -n "$base" ]; then
+        printf '%s %s\n' "$ref" "$base"
+        return 0
+      fi
+    fi
+  done
+  return 1
+}
+
 resolve_scx_review_src() {
   local target="$1" src_spec="$2"
   if [ -n "$target" ]; then
@@ -551,7 +572,7 @@ resolve_scx_review_src() {
 }
 
 cmd_review() {
-  local target="" src_spec="" explicit_base="" branch_arg="" full=0
+  local target="" src_spec="" explicit_base="" branch_arg="" branch_pos="" full=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --src) [ $# -ge 2 ] || die "--src needs an argument"; src_spec="$2"; shift 2 ;;
@@ -563,9 +584,21 @@ cmd_review() {
       --full) full=1; shift ;;
       -h|--help) usage; exit 0 ;;
       -*) die "unknown review option: $1" ;;
-      *) [ -z "$target" ] || die "unexpected argument: $1"; target="$1"; shift ;;
+      *)
+        if [ -z "$target" ]; then
+          target="$1"
+        elif [ -z "$branch_pos" ]; then
+          branch_pos="$1"
+        else
+          die "unexpected argument: $1"
+        fi
+        shift ;;
     esac
   done
+  if [ -n "$branch_pos" ]; then
+    [ -z "$branch_arg" ] || die "use either positional branch or --branch, not both"
+    branch_arg="$branch_pos"
+  fi
 
   local src; src=$(resolve_scx_review_src "$target" "$src_spec")
   git -C "$src" rev-parse --git-dir >/dev/null 2>&1 || die "not a git repository: $src"
@@ -594,23 +627,15 @@ cmd_review() {
       die "base ref not found in $src: $explicit_base"
     base_label="$explicit_base"
   else
-    local ref
-    for ref in upstream/main origin/main main; do
-      if git -C "$src" rev-parse --verify "${ref}^{commit}" >/dev/null 2>&1; then
-        base=$(git -C "$src" merge-base "$head" "$ref" 2>/dev/null || true)
-        if [ -n "$base" ]; then
-          base_label="$ref"
-          break
-        fi
-      fi
-    done
-    if [ -z "$base" ]; then
-      if base=$(git -C "$src" rev-parse --verify "${head}~1^{commit}" 2>/dev/null); then
-        base_label="HEAD~1"
-      else
-        base="$head"
-        base_label="HEAD"
-      fi
+    local base_info
+    if base_info=$(find_scx_default_base "$src" "$head"); then
+      base_label="${base_info%% *}"
+      base="${base_info#* }"
+    elif base=$(git -C "$src" rev-parse --verify "${head}~1^{commit}" 2>/dev/null); then
+      base_label="HEAD~1"
+    else
+      base="$head"
+      base_label="HEAD"
     fi
   fi
 
@@ -660,6 +685,50 @@ Staged review checklist:
 Apply valid fixes in this workspace, rebuild and re-test, amend the commit, then
 rerun ks scx review. Do not push or send patches without explicit approval.
 EOF
+}
+
+cmd_branches() {
+  local target="" src_spec=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --src) [ $# -ge 2 ] || die "--src needs an argument"; src_spec="$2"; shift 2 ;;
+      --src=*) src_spec="${1#*=}"; shift ;;
+      -h|--help) usage; exit 0 ;;
+      -*) die "unknown branches option: $1" ;;
+      *) [ -z "$target" ] || die "unexpected argument: $1"; target="$1"; shift ;;
+    esac
+  done
+
+  local src
+  if [ -n "$target" ] || [ -n "$src_spec" ]; then
+    src=$(resolve_scx_review_src "$target" "$src_spec")
+  else
+    src=$(resolve_scx_src "")
+  fi
+  git -C "$src" rev-parse --git-dir >/dev/null 2>&1 || die "not a git repository: $src"
+
+  local current
+  current=$(git -C "$src" branch --show-current 2>/dev/null || true)
+  local branches=()
+  mapfile -t branches < <(git -C "$src" for-each-ref --sort=refname --format='%(refname:short)' refs/heads)
+
+  printf '%-2s %-36s %-10s %8s %s\n' '' BRANCH HEAD AHEAD SUBJECT
+  local b mark head_full head_short ahead subject base_info count=0
+  for b in "${branches[@]}"; do
+    mark=" "
+    [ "$b" = "$current" ] && mark="*"
+    head_full=$(git -C "$src" rev-parse "$b")
+    head_short=$(git -C "$src" rev-parse --short "$b")
+    subject=$(git -C "$src" log -1 --format=%s "$b")
+    ahead="-"
+    if base_info=$(find_scx_default_base "$src" "$head_full"); then
+      ahead=$(git -C "$src" rev-list --count "${base_info#* }..$b" 2>/dev/null || echo "-")
+    fi
+    printf '%-2s %-36s %-10s %8s %s\n' "$mark" "$b" "$head_short" "$ahead" "$subject"
+    count=$((count + 1))
+  done
+  echo
+  echo "workspace: $(basename "$src")  branches: $count  current: ${current:-detached}"
 }
 
 cmd_switch() {
@@ -1333,6 +1402,7 @@ case "$cmd" in
   status|list) cmd_status "$@" ;;
   rebase|sync) cmd_rebase "$@" ;;
   review) cmd_review "$@" ;;
+  branches|branch) cmd_branches "$@" ;;
   switch) cmd_switch "$@" ;;
   build) cmd_build "$@" ;;
   test) cmd_test "$@" ;;

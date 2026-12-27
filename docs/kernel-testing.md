@@ -173,8 +173,8 @@ requires a staged `<sched>-base` binary.
 ### Scx workspace review and branch switching
 
 `ks scx list` follows the same table layout and summary style as `ks list` and
-shows each Cargo workspace, current branch, dirty count, Cargo cache size, and
-staged binary size.
+shows each Cargo workspace, current branch, local branch count, dirty count,
+Cargo cache size, and staged binary size.
 
 Each scx Cargo workspace keeps one git checkout. This avoids duplicating large
 Cargo target directories and keeps `ks scx build`, `run`, and `test` mapped to
@@ -182,7 +182,9 @@ a stable workspace path. Use `ks scx switch` to move between branches in that
 checkout and `ks scx review` to inspect the diff before building.
 
 ```bash
+ks scx branches scx-dev
 ks scx review scx-dev
+ks scx review scx-dev <branch>
 ks scx review scx-dev --branch <branch>
 ks scx review scx-dev --base upstream/main --full
 ks scx switch scx-dev <branch>
@@ -190,12 +192,18 @@ ks scx switch <branch> --src scx-dev
 ks scx switch <branch> --src scx-dev --autostash
 ```
 
+`ks scx branches` lists the local branches in a workspace with a `*` current
+marker, head hash, commits ahead of the default upstream base, and the latest
+subject line. The ahead count is `-` when a shallow checkout has no merge-base
+with the available `upstream/main`, `origin/main`, or `main` ref.
+
 `ks scx review` resolves a workspace name, scheduler crate name, or path and
 prints the branch, base commit, commits under review, and diffstat. By default
-it reviews the branch checked out in that workspace. `--branch <branch>`
-reviews another local branch or ref read-only without switching the worktree.
-Its default base is the merge-base with `upstream/main`, `origin/main`, or
-`main`, and `--base <ref>` selects an explicit base.
+it reviews the branch checked out in that workspace. A second positional
+branch argument or `--branch <branch>` reviews another local branch or ref
+read-only without switching the worktree. Its default base is the merge-base
+with `upstream/main`, `origin/main`, or `main`, and `--base <ref>` selects an
+explicit base.
 
 `ks scx switch` switches to an existing local branch or creates a local
 tracking branch from the matching `upstream` or `origin` remote branch. It
