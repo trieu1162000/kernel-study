@@ -50,8 +50,8 @@ files with captions that explain the measured scope.
 
 ## Kernel testing
 
-See [kernel-testing.md](kernel-testing.md) for the virtme-ng build and test
-workflow, including an example boot command and runtime options.
+See [kernel-testing.md](kernel-testing.md) for the minimal kernel-fix and
+userspace `scx` scheduler workflows, virtme-ng options, and config fragments.
 
 ## Patch review
 

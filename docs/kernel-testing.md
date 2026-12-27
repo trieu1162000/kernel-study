@@ -2,8 +2,8 @@
 
 `virtme-ng` (`vng`) boots a built Linux kernel in a lightweight QEMU guest
 using the host root filesystem through a read-only 9p mount with a temporary
-overlay. This supports a fast edit-build-test loop for kernel studies without
-creating a separate root filesystem for every test.
+overlay. The `ks` helper wraps the local workflow for isolated task worktrees,
+incremental out-of-tree builds, paired baseline builds, and `sched_ext` tests.
 
 ## Requirements
 
@@ -11,121 +11,186 @@ creating a separate root filesystem for every test.
   runs much slower.
 - `qemu-system-x86_64` and `virtme-ng` (`vng`, `virtme-configkernel`) on
   `PATH`.
-- kernel build dependencies and a kernel source checkout.
+- kernel build dependencies and a kernel source tree managed under the local
+  `ks` workspace.
 - a writable out-of-tree build directory for the kernel.
 
-## Build a test kernel
+## 1. Minimal workflow for a kernel fix
 
-Configure an out-of-tree build with a virtme-ready base configuration and a
-fragment from `configs/`:
-
-```bash
-export KERNEL_SRC=../linux
-export BUILD_DIR="$PWD/out/linux"
-
-(cd "$KERNEL_SRC" && virtme-configkernel --defconfig --no-update \
-    --custom "$OLDPWD/configs/debug.config" O="$BUILD_DIR")
-
-make -C "$KERNEL_SRC" O="$BUILD_DIR" -j"$(nproc)" bzImage modules
-```
-
-`virtme-configkernel` enables the virtio, 9p, overlay, and console options
-required by the guest. On x86_64 the kernel targets are `bzImage modules`. On
-arm64 they are `Image modules`. Use a separate build directory for each config
-variant and keep it for incremental rebuilds.
-
-## Example: boot and run a command
+Use one task worktree for the fix. The example below fixes a `sched_ext`
+kernel bug, so it builds with `configs/scx.config`.
 
 ```bash
-vng --run "$BUILD_DIR" --cpus 4 --memory 4G \
-    --exec 'uname -a; cat /proc/version'
+# Create the task worktree from the target mirror and base ref.
+ks new my-fix --base sched-ext:for-7.5-fixes
+
+# Edit and commit the fix in src/my-fix, then build the patched kernel and
+# its baseline from meta.txt.
+ks build my-fix --config scx --with-base
+
+# Boot the patched kernel, interactively or with one command.
+ks run my-fix --variant default --cpus 4 --memory 4G
+ks run my-fix --variant default --cpus 4 --memory 4G --exec 'uname -a'
+
+# Boot the baseline kernel built from the same config.
+ks run my-fix --variant default-base --cpus 4 --memory 4G
 ```
 
-The command runs as root inside the guest and exits after the command
-completes. Omit `--exec` to start an interactive shell in the guest. The
-output of `uname -a` and `/proc/version` verifies which kernel release and
-build configuration were booted.
+What `ks build my-fix --config scx --with-base` does:
 
-## Runtime options
+- builds the current `src/my-fix` worktree into `build/my-fix/default`
+- builds the pinned `base_commit` into `build/my-fix/default-base`
+- caches the baseline source worktree under `src/.base/<mirror>-<short>`
+- uses the host architecture target (`bzImage` on x86_64, `Image` on arm64)
+- builds `bzImage modules` and updates `artifacts/my-fix/build-*.txt`
 
-- `--cpus N`, `--memory SIZE`: set guest CPU count and memory size.
-- `--exec "command"`: run one command non-interactively. Omit it for an
-  interactive shell.
-- `ks run` starts the guest as `root` by default; use `--user NAME` to select
-  another guest account.
-- `--rwdir PATH`: expose a host directory read-write inside the guest.
-- `--disk PATH`: attach a disk image to the guest.
-- `--root PATH`: boot with a specific root filesystem or chroot.
-- `--append "ARG"`: add a kernel command-line option.
+Useful details:
 
-If the requested `ks run` variant has not been built, the error lists the
-available variants that contain a kernel image. A missing value for
-`--variant` prints the same choices.
+- `--variant default` selects the patched kernel and `--variant default-base`
+  selects its paired baseline.
+- `--with-base` does not fetch remote branches. The baseline stays pinned to
+  `base_commit` in `artifacts/my-fix/meta.txt` until `ks rebase my-fix --base
+  <mirror>:<ref>` updates it.
+- Reusing the same build directory and requested config reuses the existing
+  `.config` and compiles incrementally.
+- Changing `--config`, `--configitem`, or `--compiler` regenerates `.config`
+  and rebuilds affected objects while retaining the build directory.
+- `build/<task>/<variant>/.ks-config-hash` records the requested config
+  fingerprint so a config change is not silently skipped.
+- `ks run` defaults to four guest CPUs, `4G` memory, and the `root` user.
 
-Pass the build directory (not only `arch/x86/boot/bzImage`) to `vng --run` so
-the guest can load modules produced in the same build. Avoid `--rw`, which
-exposes the host root filesystem read-write. Prefer `--rwdir` for controlled
-data exchange. When using `--pin`, run only one pinned guest at a time because
-multiple concurrent pinned guests are not supported.
+## 2. Minimal workflow for a userspace scx scheduler
 
-## Testing sched_ext schedulers
+The `scx` workflow builds a scheduler binary, stages it, and runs it against
+a chosen kernel task.
 
-Use `configs/scx.config` when building a kernel for `sched_ext` and userspace
-`scx` schedulers. It enables `CONFIG_SCHED_CLASS_EXT`, BPF/BTF,
+```bash
+# Build and stage the patched scheduler plus its baseline.
+# Workspace resolution finds the workspace containing the scheduler crate.
+ks scx build scx_p2dq --with-base
+```
+
+Staged binaries and metadata are written under:
+
+```text
+build/scx/<workspace>/<profile>/<sched>-patched
+build/scx/<workspace>/<profile>/<sched>-base
+```
+
+For example, `scx_p2dq` in workspace `scx-dev` is staged at:
+
+```text
+build/scx/scx-dev/release/scx_p2dq-patched
+build/scx/scx-dev/release/scx_p2dq-base
+```
+
+Run the patched scheduler with the patched kernel and an interactive shell:
+
+```bash
+ks scx run scx_p2dq --kernel my-fix
+```
+
+The interactive command automatically:
+
+1. starts `scx_p2dq` in the guest background
+2. waits for `/sys/kernel/sched_ext/state` to become `enabled`
+3. opens an interactive guest shell with `SCX_BIN`, `SCX_SCHED`, and
+   `SCX_KERNEL_CONFIG` exported
+4. stops the scheduler and verifies `disabled` when you exit the shell using
+   `exit` or `Ctrl-D`
+
+For an automated workload test with a clean start and shutdown check:
+
+```bash
+ks scx test scx_p2dq --kernel my-fix \
+  --workload 'stress-ng --cpu 4 --timeout 3s'
+```
+
+Without `--workload`, `ks scx test` sleeps for the default `--duration 3`
+seconds before checking clean shutdown.
+
+### Baseline comparisons for scx
+
+Choose the kernel baseline and the scheduler baseline independently:
+
+| Comparison | Command |
+|---|---|
+| patched kernel + patched scheduler | `ks scx run <sched> --kernel <task>` |
+| baseline kernel + patched scheduler | `ks scx run <sched> --kernel <task> --variant default-base` |
+| patched kernel + baseline scheduler | `ks scx run <sched> --kernel <task> --base` |
+| baseline kernel + baseline scheduler | `ks scx run <sched> --kernel <task> --variant default-base --base` |
+
+`--variant default-base` selects the kernel built at `base_commit`. `--base`
+selects the staged scheduler binary built from the scheduler workspace
+baseline. `--with-base` is a build option only and is not valid for `ks scx
+run` or `ks scx test`.
+
+### Custom script or command mode
+
+Passing `--script` or `--exec` keeps the runner non-automated. The command
+runs with `SCX_BIN`, `SCX_SCHED`, and `SCX_KERNEL_CONFIG` exported, and the
+script controls when to start and stop the scheduler:
+
+```bash
+ks scx run scx_p2dq --kernel my-fix --script bench.sh
+ks scx run scx_p2dq --kernel my-fix --exec 'echo "$SCX_BIN"; echo "$SCX_SCHED"'
+```
+
+The wrapper exports the scheduler path and metadata. `ks scx test` is the
+automated start-workload-stop mode. `ks scx run` without `--script` or
+`--exec` is the interactive auto-start mode described above.
+
+Additional useful options:
+
+- `--sched-args '<flags>'`: pass flags to the scheduler in interactive
+  auto-start or in `ks scx test`.
+- `--ready-timeout <sec>`: bound the wait for `state=enabled` (default 20).
+- `--profile <name>`: choose the Cargo profile, default `release`.
+- `--src <path|name>`: override workspace auto-resolution.
+- `--bin <path>`: use an explicit scheduler binary instead of staged lookup.
+
+`ks scx build` stages the binary after building. If a patched scheduler has
+not been staged, `ks scx run` and `ks scx test` fall back to the workspace
+`target/<profile>/<sched>` binary and print a notice. The `--base` scheduler
+requires a staged `<sched>-base` binary.
+
+### Kernel config for sched_ext
+
+Use `configs/scx.config` for the kernel when testing `sched_ext` and
+userspace `scx` schedulers. It enables `CONFIG_SCHED_CLASS_EXT`, BPF/BTF,
 `CONFIG_KALLSYMS_ALL`, cgroup scheduling, ftrace/kprobes, `schedutil`, and
 `CONFIG_IKCONFIG_PROC`. `CONFIG_IKCONFIG` and `CONFIG_IKCONFIG_PROC` expose
-`/proc/config.gz` so `libbpf` can resolve BPF `__kconfig` externs (such as
-`CONFIG_NO_HZ_IDLE` in `scx_lavd`) without failing load with `-EINVAL`.
+`/proc/config.gz` so `libbpf` can resolve BPF `__kconfig` externs such as
+`CONFIG_NO_HZ_IDLE` in `scx_lavd` without failing load with `-EINVAL`.
 Combine `configs/scx.config` with `configs/lockdep.config` or
 `configs/kasan.config` when debugging locking or memory lifetimes.
 
-The local `ks scx` helper (`scripts/ks-scx`) builds Rust `scx` workspaces
-using the workspace Cargo cache (`<workspace>/target` by default), stages the
-resulting binaries under `build/scx/<workspace>/<profile>/` with separate
-`<sched>-patched` and `<sched>-base` names, and tests them inside a `virtme-ng`
-guest:
+## Direct virtme-ng invocation
+
+When a direct `vng` run is needed, configure an out-of-tree build with a
+virtme-ready base and the required fragment, then boot the build directory:
 
 ```bash
-ks scx status
-ks scx rebase --src <workspace>
-ks scx build scx_lavd --src <workspace>
-ks scx build scx_lavd --src <workspace> --with-base
-ks scx test scx_lavd --src <workspace> --base --kernel <task> --variant repro
-ks scx test scx_lavd --src <workspace> --kernel <task> --variant repro \
-    --cpus 4 --memory 2G --sched-args '--balanced --stats 1' \
-    --workload 'stress-ng --cpu 4 --timeout 3s'
-ks scx run scx_lavd --src <workspace> --kernel <task> --script bench.sh
-ks scx run scx_lavd --src <workspace> --kernel <task>
+KERNEL_SRC=../linux
+BUILD_DIR="$PWD/out/linux"
+(cd "$KERNEL_SRC" && virtme-configkernel --defconfig --no-update \
+    --custom "$OLDPWD/configs/scx.config" O="$BUILD_DIR")
+make -C "$KERNEL_SRC" O="$BUILD_DIR" -j"$(nproc)" bzImage modules
+vng --run "$BUILD_DIR" --cpus 4 --memory 4G --exec 'uname -a'
 ```
 
-`ks scx rebase` (alias `sync`) fetches the upstream branch (defaulting to
-`upstream/main`, then `origin/main`) and rebases the current branch. Pass
-`--autostash` to preserve tracked changes, `--no-fetch` for local refs, or
-`--reset` to hard-reset. `ks scx build` stages the current workspace binary as
-`build/scx/<workspace>/<profile>/<sched>-patched` without touching any saved
-baseline. Adding `--with-base` also builds the baseline commit (defaulting to
-`merge-base` with `upstream/main`) and stages it as
-`build/scx/<workspace>/<profile>/<sched>-base`, reusing the same Cargo target
-cache. Each staged binary has a sidecar `.meta` file recording its ref and
-commit. Pass `--base` to `ks scx test` or `ks scx run` to execute
-`<sched>-base`, or omit `--base` to execute `<sched>-patched`.
+Use a separate build directory for each config variant. Pass the build
+directory to `vng --run` rather than only `arch/x86/boot/bzImage` so the guest
+can load modules from the same build. Omit `--exec` for an interactive shell.
 
-`ks scx test` waits for `/sys/kernel/sched_ext/state` to report `enabled`, runs
-the workload, stops the scheduler with PID-scoped `SIGTERM`, and checks that
-`sched_ext` returns to `disabled`.
+## Runtime and guest notes
 
-`ks scx run` has two modes. With `--script` or `--exec`, it runs that command
-with `SCX_BIN`, `SCX_SCHED`, and `SCX_KERNEL_CONFIG` exported, and the command
-controls when to start and stop the scheduler. Without `--script` or `--exec`,
-it starts the selected scheduler in the background, waits for
-`sched_ext/state=enabled`, and opens an interactive shell. Exiting the shell
-stops the scheduler and verifies that `sched_ext` returns to `disabled`.
-`--sched-args` passes flags to the scheduler in this interactive mode, and
-`--ready-timeout` bounds the wait for `enabled`.
-
-When `--src` is omitted, `ks scx` selects the workspace containing the named
-scheduler crate or staged binary. For a patched scheduler without a staged
-binary, it falls back to the workspace `target/<profile>/<sched>` binary and
-prints a notice. For multi-line guest commands, pass `ks run --exec-file
-<script>` or `ks scx run --script <script>` because `vng --exec` rejects
-command strings containing newlines.
+- `--cpus N` and `--memory SIZE` set guest CPU count and memory.
+- `--exec 'command'` runs a command and exits. Omit it for interactive use.
+- `--rwdir PATH` exposes a host directory read-write in the guest. Prefer it
+  over a read-write host root.
+- `--disk PATH` attaches a disk image. `--append ARG` adds a kernel command
+  line option.
+- Avoid multiple concurrent `vng --pin` guests on this host.
+- Multi-line guest commands cannot use `vng --exec` directly. Use `ks run
+  --exec-file <script>` or `ks scx run --script <script>`.
