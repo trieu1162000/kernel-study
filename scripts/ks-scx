@@ -961,7 +961,9 @@ ops=$(cat /sys/kernel/sched_ext/root/ops 2>/dev/null || echo unknown)
 echo "ks scx: state=enabled ops=$ops pid=$SCX_PID log=$LOG"
 echo "ks scx: interactive shell active as user=$GUEST_USER; exit the shell to stop the scheduler"
 KERNEL_REL=$(uname -r)
-export PS1="${KERNEL_REL} - ${SCX_SCHED} [\w]# "
+KERNEL_REL=${KERNEL_REL%-virtme}
+export PS1="${KERNEL_REL} ${SCX_SCHED} \w# "
+export PROMPT_DIRTRIM=2
 export LANG=C.UTF-8
 export LC_ALL=C.UTF-8
 shell_cmd='exec bash --norc -i'

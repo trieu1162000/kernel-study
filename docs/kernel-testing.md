@@ -104,9 +104,11 @@ scheduler continues to start as root, which is required to load sched_ext.
 In `--script` and `--exec` mode, `--user <name>` runs the custom command as
 that user. The `--user` default is `root`.
 
-The interactive prompt shows the running kernel release, scheduler name, and
-current directory, for example `7.4.0-virtme - scx_p2dq [\w]#` (with `\w`
-expanded by Bash). The PTY provides normal line editing, Tab completion, and
+The interactive prompt shows the running kernel version without the `-virtme`
+localversion suffix, the scheduler name, and the current directory, for
+example `7.4.0 scx_p2dq ~/workspace/kernel_study#`. The directory uses Bash
+`\w` with `PROMPT_DIRTRIM=2`, so `$HOME` is abbreviated as `~` and deep paths
+stay compact. The PTY provides normal line editing, Tab completion, and
 UTF-8 input for Vietnamese and other non-ASCII text. Toggle any host input
 method to English while typing shell commands, because a composition method
 such as Telex can transform words before the guest receives them.
