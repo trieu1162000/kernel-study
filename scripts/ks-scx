@@ -31,6 +31,11 @@ Commands:
       --autostash                   Preserve tracked uncommitted changes across rebase/reset
       --reset                       Hard-reset current branch to target ref instead of rebasing
       -n, --dry-run                 Print fetch and rebase/reset commands without running
+  review <workspace|sched> [options]
+                                    Print review packet, commit list, diffstat, and staged review checklist
+      --src <path|name>             Override workspace auto-resolution
+      --base <ref>                  Base ref (default: merge-base with upstream/main or origin/main)
+      --full                        Include full committed diff and uncommitted changes
   build <sched> [options] [-- ...]  Build a scheduler crate with cargo
       --src <path|name>             Cargo workspace path or name under studies/sched_ext/scx/
       --profile <name>              Cargo profile: release (default), debug, or custom
@@ -515,6 +520,117 @@ cmd_rebase() {
   head_short=$(git -C "$src" rev-parse --short HEAD)
   ahead=$(git -C "$src" rev-list --count "${SCX_TARGET_REF}..HEAD")
   info "done: $branch @ $head_short ($ahead commit(s) ahead of $SCX_TARGET_REF)"
+}
+
+resolve_scx_review_src() {
+  local target="$1" src_spec="$2"
+  if [ -n "$target" ]; then
+    if [ -f "$target/Cargo.toml" ]; then
+      realpath "$target"
+      return 0
+    fi
+    if [ -f "$KS_SCX_STUDIES/$target/Cargo.toml" ]; then
+      realpath "$KS_SCX_STUDIES/$target"
+      return 0
+    fi
+    resolve_scx_src_for_sched "$target" "$src_spec" release patched
+    return 0
+  fi
+  if [ -n "$src_spec" ]; then
+    resolve_scx_src "$src_spec"
+    return 0
+  fi
+  die "usage: ks scx review <workspace|sched> [options]"
+}
+
+cmd_review() {
+  local target="" src_spec="" explicit_base="" full=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --src) [ $# -ge 2 ] || die "--src needs an argument"; src_spec="$2"; shift 2 ;;
+      --src=*) src_spec="${1#*=}"; shift ;;
+      --base) [ $# -ge 2 ] || die "--base needs an argument"; explicit_base="$2"; shift 2 ;;
+      --base=*) explicit_base="${1#*=}"; shift ;;
+      --full) full=1; shift ;;
+      -h|--help) usage; exit 0 ;;
+      -*) die "unknown review option: $1" ;;
+      *) [ -z "$target" ] || die "unexpected argument: $1"; target="$1"; shift ;;
+    esac
+  done
+
+  local src; src=$(resolve_scx_review_src "$target" "$src_spec")
+  git -C "$src" rev-parse --git-dir >/dev/null 2>&1 || die "not a git repository: $src"
+  local branch; branch=$(git -C "$src" branch --show-current 2>/dev/null || true)
+  [ -n "$branch" ] || branch="detached"
+
+  local base="" base_label=""
+  if [ -n "$explicit_base" ]; then
+    base=$(git -C "$src" rev-parse --verify "${explicit_base}^{commit}" 2>/dev/null) ||
+      die "base ref not found in $src: $explicit_base"
+    base_label="$explicit_base"
+  else
+    local ref
+    for ref in upstream/main origin/main main; do
+      if git -C "$src" rev-parse --verify "${ref}^{commit}" >/dev/null 2>&1; then
+        base=$(git -C "$src" merge-base HEAD "$ref" 2>/dev/null || true)
+        if [ -n "$base" ]; then
+          base_label="$ref"
+          break
+        fi
+      fi
+    done
+    if [ -z "$base" ]; then
+      if base=$(git -C "$src" rev-parse --verify "HEAD~1^{commit}" 2>/dev/null); then
+        base_label="HEAD~1"
+      else
+        base=$(git -C "$src" rev-parse HEAD)
+        base_label="HEAD"
+      fi
+    fi
+  fi
+
+  local head; head=$(git -C "$src" rev-parse HEAD)
+  echo "workspace : $(basename "$src")"
+  echo "src       : $src"
+  echo "branch    : $branch"
+  echo "base      : $(git -C "$src" rev-parse --short "$base") $base ($base_label)"
+  echo "head      : $(git -C "$src" rev-parse --short "$head") $head"
+  echo
+  echo "Commits under review:"
+  git -C "$src" log --oneline "$base"..HEAD
+  echo
+  echo "Diffstat:"
+  git -C "$src" diff --stat "$base"..HEAD
+  if [ "$full" -eq 1 ]; then
+    echo
+    echo "Full diff:"
+    git -C "$src" diff --patch --find-renames "$base" HEAD
+    local dirty
+    dirty=$(git -C "$src" status --porcelain | wc -l)
+    if [ "$dirty" -gt 0 ]; then
+      echo
+      echo "Uncommitted diff:"
+      git -C "$src" diff --patch --find-renames HEAD
+    fi
+  fi
+  echo
+  echo "Review workflow: $KS_ROOT/docs/review-workflow.md"
+  cat <<'EOF'
+Staged review checklist:
+  [ ] goal: architecture and design fit, conceptual correctness, UAPI/ABI impact
+  [ ] implementation: API contracts, return conventions, side effects, comments
+  [ ] execution flow: callers/callees, error unwind, loops, state machines
+  [ ] resources: ownership, refcounts, allocation/free pairing, RCU/work/timer lifetime
+  [ ] locking: shared data, lock context, ordering, race timelines
+  [ ] security: bounds, input validation, TOCTOU, lifetime, threat-model boundary
+  [ ] performance: hot-path callers, struct layout, fan-out, IPIs/barriers, complexity
+  [ ] hardware: register, DMA, barrier, and state-machine constraints
+  [ ] false-positive filter: concrete path, subsystem invariants, lifecycle serialization
+  [ ] severity and report: consequence, threat boundary, preconditions, concise evidence
+
+Apply valid fixes in this workspace, rebuild and re-test, amend the commit, then
+rerun ks scx review. Do not push or send patches without explicit approval.
+EOF
 }
 
 cmd_build() {
@@ -1064,6 +1180,7 @@ cmd="${1:-help}"
 case "$cmd" in
   status|list) cmd_status "$@" ;;
   rebase|sync) cmd_rebase "$@" ;;
+  review) cmd_review "$@" ;;
   build) cmd_build "$@" ;;
   test) cmd_test "$@" ;;
   run) cmd_run "$@" ;;
