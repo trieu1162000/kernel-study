@@ -23,18 +23,21 @@ sudo ln -s "$PWD/scripts/ks" /usr/bin/ks
 If you prefer another `bin` directory, create the symlink there and ensure
 that directory is on your `PATH`.
 
-Create a bare mirror of the upstream Linux repository, then list its refs and
-create a task worktree:
+Run `ks setup` to fetch the Linux mirror, create the reusable `base` task, and
+build it.
+
+Or do the setup manually:
 
 ```bash
 mkdir -p mirrors
 git clone --mirror https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git mirrors/linux.git
 ks bases
-ks new my-task --base linux:master
+ks new base --base linux:master
+ks build base
 ```
 
-`ks new` defaults to mirror `linux` and ref `master`. The script resolves its
-symlink to find the repository root.
+Install `ccache` to share compiler cache entries with later task builds. The
+script resolves its symlink to find the repository root.
 
 See the [documentation guide](docs/README.md) for repository conventions and
 [kernel testing with virtme-ng](docs/kernel-testing.md) for the local test
