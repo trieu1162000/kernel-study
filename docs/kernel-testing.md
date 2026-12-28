@@ -273,6 +273,10 @@ can load modules from the same build. Omit `--exec` for an interactive shell.
   over a read-write host root.
 - `--disk PATH` attaches a disk image. `--append ARG` adds a kernel command
   line option.
+- By default virtme-ng muxes the QEMU monitor with the serial console, so
+  `Ctrl-A` is the QEMU escape prefix. Press `Ctrl-A` twice to send one literal
+  `Ctrl-A` to the guest, or pass `-- --disable-monitor` to `ks run` so
+  `Ctrl-A` reaches Bash directly as beginning-of-line.
 - Avoid multiple concurrent `vng --pin` guests on this host.
 - Multi-line guest commands cannot use `vng --exec` directly. Use `ks run
   --exec-file <script>` or `ks scx run --script <script>`.
