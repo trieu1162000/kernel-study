@@ -23,6 +23,12 @@ Workspace: ~/workspace/kernel_study (set KS_ROOT to override)
 
 Commands:
   bases [<pattern>]                 List branches/refs in all mirrors
+  setup [options]                   Create/fetch the Linux mirror and build a reusable base task
+      --mirror <name>               Mirror name (default: linux)
+      --url <url>                   Mirror origin URL (default: upstream Linux)
+      --base <ref>                  Base ref (default: master)
+      --task <name>                 Base task name (default: base)
+      -j, --jobs <N>                Build jobs (default: KS_JOBS or nproc)
   new <task> [--base <ref>] [--mirror <name>]
                                     Create src/<task> worktree, branch task/<task>, build dir
                                     Default: mirror=linux, base=master
@@ -75,6 +81,8 @@ Commands:
 
 Examples:
   ks bases
+  ks setup
+  ks new my-fix --base linux:master
   ks new my-fix --base 2785060045e0
   ks new zram-test --base android-6.18:android17-6.18
   ks rebase my-fix --base linux:origin/master
@@ -133,6 +141,63 @@ cmd_bases() {
       refs/heads refs/remotes |
       (if [ -n "$pat" ]; then grep -E -- "$pat" || true; else awk 'NR<=40'; fi)
   done
+}
+
+cmd_setup() {
+  local mirror="linux"
+  local url="https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git"
+  local base="master" task="base" jobs="${KS_JOBS:-$(nproc)}"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --mirror) [ $# -ge 2 ] || die "--mirror needs an argument"; mirror="$2"; shift 2 ;;
+      --mirror=*) mirror="${1#*=}"; shift ;;
+      --url) [ $# -ge 2 ] || die "--url needs an argument"; url="$2"; shift 2 ;;
+      --url=*) url="${1#*=}"; shift ;;
+      --base) [ $# -ge 2 ] || die "--base needs an argument"; base="$2"; shift 2 ;;
+      --base=*) base="${1#*=}"; shift ;;
+      --task) [ $# -ge 2 ] || die "--task needs an argument"; task="$2"; shift 2 ;;
+      --task=*) task="${1#*=}"; shift ;;
+      --jobs|-j) [ $# -ge 2 ] || die "$1 needs an argument"; jobs="$2"; shift 2 ;;
+      --jobs=*|-j=*) jobs="${1#*=}"; shift ;;
+      -j[0-9]*) jobs="${1#-j}"; shift ;;
+      -h|--help) usage; exit 0 ;;
+      -*) die "unknown setup option: $1" ;;
+      *) die "unexpected argument for setup: $1" ;;
+    esac
+  done
+  [[ "$mirror" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "invalid mirror name: $mirror"
+  [[ "$task" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "invalid task name: $task"
+  [[ "$jobs" =~ ^[1-9][0-9]*$ ]] || die "invalid job count: $jobs"
+  [ -n "$url" ] || die "mirror URL cannot be empty"
+
+  local md="$KS_MIRRORS/$mirror.git"
+  mkdir -p "$KS_MIRRORS"
+  if [ ! -d "$md" ]; then
+    info "cloning mirror $mirror from $url"
+    git clone --mirror "$url" "$md" || die "failed to clone mirror: $url"
+  else
+    git --git-dir="$md" rev-parse --is-bare-repository 2>/dev/null | grep -qx true ||
+      die "mirror path is not a bare Git repository: $md"
+    if ! git --git-dir="$md" remote get-url origin >/dev/null 2>&1; then
+      git --git-dir="$md" remote add origin "$url" || die "failed to add origin to mirror: $md"
+    fi
+    info "fetching mirror $mirror"
+    git --git-dir="$md" fetch --prune origin || die "failed to fetch mirror: $mirror"
+  fi
+
+  if [ -d "$KS_SRC/$task" ]; then
+    info "reusing existing base task $task without changing its source"
+  else
+    info "creating base task $task from $mirror:$base"
+    cmd_new "$task" --base "$mirror:$base"
+  fi
+
+  if command -v ccache >/dev/null 2>&1; then
+    info "ccache found; its compiler cache will be shared by subsequent task builds"
+  else
+    info "ccache not found; install ccache to share compiler cache across tasks"
+  fi
+  cmd_build "$task" --jobs "$jobs"
 }
 
 cmd_new() {
@@ -869,6 +934,7 @@ cmd="${1:-help}"
 [ $# -gt 0 ] && shift
 case "$cmd" in
   bases) cmd_bases "$@" ;;
+  setup) cmd_setup "$@" ;;
   new) cmd_new "$@" ;;
   rebase) cmd_rebase "$@" ;;
   review) cmd_review "$@" ;;
