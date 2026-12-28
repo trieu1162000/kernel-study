@@ -46,8 +46,8 @@ ks new base --base linux:master
 ks build base
 ```
 
-`ccache` is optional. If installed, it caches compiled files so later task
-builds can reuse them.
+Install `ccache` to share compiler cache entries with later task builds. The
+script resolves its symlink to find the repository root.
 
 See the [documentation guide](docs/README.md) for repository conventions and
 [kernel testing with virtme-ng](docs/kernel-testing.md) for the local test
