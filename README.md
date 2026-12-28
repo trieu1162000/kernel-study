@@ -13,9 +13,9 @@ focuses on zram.
 - curated measurement summaries with reproducibility instructions.
 
 See the [documentation guide](docs/README.md) for repository conventions and
-[kernel testing with virtme-ng](docs/kernel-testing.md) for `ks` setup and the
-local test workflow. Study directories under `studies/<topic>/` hold
-topic-specific notes, harnesses, and curated results.
+[kernel testing with virtme-ng](docs/kernel-testing.md) for the local test
+workflow. Study directories under `studies/<topic>/` hold topic-specific
+notes, harnesses, and curated results.
 
 ## Repository layout
 
