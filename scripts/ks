@@ -764,7 +764,15 @@ cmd_run() {
   local cmd=(vng --run "$bdir" --cpus "$cpus" --memory "$memory" --user "$user")
   [ -n "$exec_cmd" ] && cmd+=(--exec "$exec_cmd")
   [ -n "$root" ] && cmd+=(--root "$root")
-  local x
+  local x has_lang=0 has_lcall=0
+  for x in "${append[@]}"; do
+    case "$x" in
+      LANG=*) has_lang=1 ;;
+      LC_ALL=*) has_lcall=1 ;;
+    esac
+  done
+  [ "$has_lang" -eq 1 ] || cmd+=(--append LANG=C.UTF-8)
+  [ "$has_lcall" -eq 1 ] || cmd+=(--append LC_ALL=C.UTF-8)
   for x in "${rwdirs[@]}"; do cmd+=(--rwdir "$x"); done
   for x in "${disks[@]}"; do cmd+=(--disk "$x"); done
   for x in "${append[@]}"; do cmd+=(--append "$x"); done
