@@ -109,7 +109,9 @@ The interactive command automatically:
 `--user <name>` opens the interactive shell as that guest user while the
 scheduler continues to start as root, which is required to load sched_ext.
 In `--script` and `--exec` mode, `--user <name>` runs the custom command as
-that user. The `--user` default is `root`.
+that user. The `--user` default is `root`. Pressing `Ctrl-C` interrupts the
+foreground guest command without stopping the VM or the scheduler. Exit the
+shell with `exit` or `Ctrl-D` to stop the scheduler.
 
 The interactive prompt shows the running kernel version without the `-virtme`
 localversion suffix, the scheduler name, and the current directory, for

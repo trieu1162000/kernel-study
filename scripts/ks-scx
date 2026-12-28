@@ -1283,7 +1283,11 @@ ARGS=()
 if [ -n "$SCHED_ARGS_STR" ]; then
   read -r -a ARGS <<< "$SCHED_ARGS_STR"
 fi
-"$SCX_BIN" "${ARGS[@]}" > "$LOG" 2>&1 &
+if command -v setsid >/dev/null 2>&1; then
+  setsid "$SCX_BIN" "${ARGS[@]}" > "$LOG" 2>&1 &
+else
+  "$SCX_BIN" "${ARGS[@]}" > "$LOG" 2>&1 &
+fi
 SCX_PID=$!
 ENABLED=0
 MAX_POLLS=$((READY_TIMEOUT * 2))
@@ -1314,20 +1318,16 @@ export PS1="${KERNEL_REL} ${SCX_SCHED} \w# "
 export PROMPT_DIRTRIM=2
 export LANG=C.UTF-8
 export LC_ALL=C.UTF-8
-shell_cmd='exec bash --norc -i'
+shell_cmd=(bash --norc -i)
 if [ "$GUEST_USER" != "root" ]; then
   user_home=$(getent passwd "$GUEST_USER" | cut -d: -f6 || true)
   export HOME="${user_home:-/home/$GUEST_USER}"
   export USER="$GUEST_USER"
   export LOGNAME="$GUEST_USER"
-  shell_cmd="exec runuser -u $(printf '%q' "$GUEST_USER") -m -- bash --norc -i"
+  shell_cmd=(runuser -u "$GUEST_USER" -m -- bash --norc -i)
 fi
 set +e
-if command -v script >/dev/null 2>&1; then
-  script -qfec "$shell_cmd" /dev/null
-else
-  bash -c "$shell_cmd"
-fi
+"${shell_cmd[@]}"
 shell_rc=$?
 set -e
 stop_sched
@@ -1347,13 +1347,21 @@ INTERACTIVE_EOF
   } > "$wrapper"
   chmod +x "$wrapper"
 
-  local rcmd=("$KS_ROOT/scripts/ks" run "$kernel" --variant "$variant" --cpus "$cpus" --memory "$memory" --exec-file "$wrapper")
-  if [ "$interactive" -eq 0 ] && [ "$guest_user" != "root" ]; then
-    rcmd+=(--user "$guest_user")
+  local rcmd=("$KS_ROOT/scripts/ks" run "$kernel" --variant "$variant" --cpus "$cpus" --memory "$memory")
+  if [ "$interactive" -eq 1 ]; then
+    rcmd+=(--user root --append virtme_user=root)
+  else
+    rcmd+=(--exec-file "$wrapper")
+    if [ "$guest_user" != "root" ]; then
+      rcmd+=(--user "$guest_user")
+    fi
   fi
   local x
   for x in "${rwdirs[@]}"; do rcmd+=(--rwdir "$x"); done
   for x in "${appends[@]}"; do rcmd+=(--append "$x"); done
+  if [ "$interactive" -eq 1 ]; then
+    rcmd+=(-- --shell "$wrapper")
+  fi
   "${rcmd[@]}"
   local rc=$?
   rm -f "$wrapper"
