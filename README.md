@@ -35,6 +35,8 @@ ks setup --source "$HOME/workspace/external/linux"
 mirror. If a non-bare directory already occupies `mirrors/linux.git`, `ks`
 preserves it as a timestamped backup before creating the link. Use
 `--base-task <name>` to choose a base task name other than `base`.
+For a regular checkout, the mirror link points to its Git directory rather
+than creating a second clone.
 
 To prepare the mirror and base task manually:
 
