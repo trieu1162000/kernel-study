@@ -23,10 +23,20 @@ sudo ln -s "$PWD/scripts/ks" /usr/bin/ks
 If you prefer another `bin` directory, create the symlink there and ensure
 that directory is on your `PATH`.
 
-Run `ks setup` to fetch the Linux mirror, create the reusable `base` task, and
-build it.
+Run `ks setup` to prepare or update the Linux mirror, create `src/base`, and
+build the base kernel. To use an existing Linux checkout instead of cloning
+from the network, pass its path:
 
-Or do the setup manually:
+```bash
+ks setup --source "$HOME/workspace/external/linux"
+```
+
+`--source` links the existing repository's Git metadata into the workspace
+mirror. If a non-bare directory already occupies `mirrors/linux.git`, `ks`
+preserves it as a timestamped backup before creating the link. Use
+`--base-task <name>` to choose a base task name other than `base`.
+
+To prepare the mirror and base task manually:
 
 ```bash
 mkdir -p mirrors
@@ -36,8 +46,8 @@ ks new base --base linux:master
 ks build base
 ```
 
-Install `ccache` to share compiler cache entries with later task builds. The
-script resolves its symlink to find the repository root.
+`ccache` is optional. If installed, it caches compiled files so later task
+builds can reuse them.
 
 See the [documentation guide](docs/README.md) for repository conventions and
 [kernel testing with virtme-ng](docs/kernel-testing.md) for the local test
