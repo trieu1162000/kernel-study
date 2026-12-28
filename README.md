@@ -1,60 +1,57 @@
 # kernel-study
 
 Public study notes, architecture documentation, reproducible benchmark
-harnesses, and curated results for Linux kernel subsystems. The initial study
-focuses on zram.
+harnesses, and curated results for Linux kernel subsystems.
 
-## Scope
+## Feature
 
-- architecture and code-path documentation pinned to a kernel version and
-  commit.
-- design notes whose mechanism claims are traceable to source.
-- benchmark harnesses, kernel config fragments, and test scripts.
-- curated measurement summaries with reproducibility instructions.
+- Architecture and code-path documentation, especially when studying some kernel subsystems.
+- Seperating multiple worktree to work mutually when you have code changes in different subsystems or tasks.
+- Quickly building/testing kernel code changes (utilizing and wrapping
+[virtme-ng](https://github.com/arighi/virtme-ng)).
+- Supporting kernel contributing (review workflows (mirror sashiko's style), patch generating, and so on).
 
 ## Getting started
 
-From the repository root, link `ks` into `/usr/bin`:
+### Install `ks`
+From the repository root, symlink `ks` into `/usr/bin` (or any directory in your `PATH`):
 
 ```bash
-sudo ln -s "$PWD/scripts/ks" /usr/bin/ks
+sudo ln -s $PWD/scripts/ks /usr/bin/ks
 ```
+*`ks` resolves its symlink to locate the repository root. Install `ccache` to speed up subsequent kernel builds.*
 
-If you prefer another `bin` directory, create the symlink there and ensure
-that directory is on your `PATH`.
-
-Run `ks setup` to prepare or update the Linux mirror, create `src/base`, and
-build the base kernel. To use an existing Linux checkout instead of cloning
-from the network, pass its path:
+### Initialize workspace
+Prepare the Linux mirror, create `src/base`, and build the base kernel:
 
 ```bash
-ks setup --source "$HOME/workspace/external/linux"
+# Clone mirror from kernel.org
+ks setup
+
+# Or reuse an existing local Linux checkout
+# Helpful only if you already clone kernel source in somewhere
+ks setup --source $HOME/workspace/external/linux
 ```
 
-`--source` links the existing repository's Git metadata into the workspace
-mirror. If a non-bare directory already occupies `mirrors/linux.git`, `ks`
-preserves it as a timestamped backup before creating the link. Use
-`--base-task <name>` to choose a base task name other than `base`.
-For a regular checkout, the mirror link points to its Git directory rather
-than creating a second clone.
+* `--source <path>`: Links the local repo's `.git` metadata into `mirrors/linux.git`
+(backs up any existing non-bare directory with a timestamp).
+* `--base-task <name>`: Sets a custom base task name instead of `base`.
 
-To prepare the mirror and base task manually:
+### Manual setup (Alternative)
+To prepare the mirror and base task manually instead of using `ks setup`:
 
 ```bash
 mkdir -p mirrors
-git clone --mirror https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git mirrors/linux.git
+git clone --mirror https://kernel.org mirrors/linux.git
 ks bases
 ks new base --base linux:master
 ks build base
 ```
 
-Install `ccache` to share compiler cache entries with later task builds. The
-script resolves its symlink to find the repository root.
-
-See the [documentation guide](docs/README.md) for repository conventions and
-[kernel testing with virtme-ng](docs/kernel-testing.md) for the local test
-workflow. Study directories under `studies/<topic>/` hold topic-specific
-notes, harnesses, and curated results.
+### Other
+* **Conventions:** [Documentation guide](docs/README.md)
+* **Testing:** [Kernel testing with virtme-ng](docs/kernel-testing.md)
+* **Studies:** Topic-specific notes, harnesses, and curated results live under `studies/<topic>/`.
 
 ## Repository layout
 
