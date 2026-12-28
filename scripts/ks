@@ -563,28 +563,33 @@ cmd_build() {
     for cfg in "${resolved_cfg[@]}"; do cfgcmd+=(--custom "$cfg"); done
     for cfg in "${items[@]}"; do cfgcmd+=(--configitem "$cfg"); done
     cfgcmd+=("O=$bdir" "${envs[@]}")
-    local mkcmd=(make -C "$source" "O=$bdir" -j"$jobs" LOCALVERSION=-virtme "${envs[@]}" "$target" modules)
+    local mkcmd=(make -s -C "$source" "O=$bdir" -j"$jobs" LOCALVERSION=-virtme "${envs[@]}" "$target" modules)
     if [ "$dry_run" -eq 1 ]; then
-      echo "[$role] source: $source"
-      echo "[$role] build : $bdir"
+      printf '== %s build: %s/%s\n' "$role" "$task" "$label"
+      printf '  source : %s\n' "$source"
+      printf '  build  : %s\n' "$bdir"
       if [ "$need_config" -eq 1 ]; then
-        echo "[$role] config: regenerate (requested config differs from existing build dir)"
+        echo "  config : regenerate (requested config differs from existing build dir)"
       else
-        echo "[$role] config: reuse existing .config (requested config unchanged)"
+        echo "  config : reuse existing .config (requested config unchanged)"
       fi
-      printf '[%s] config: (cd %q &&' "$role" "$source"; printf ' %q' "${cfgcmd[@]}"; printf ')\n'
-      printf '[%s] make  :' "$role"; printf ' %q' "${mkcmd[@]}"; printf '\n'
+      printf '  command: (cd %q &&' "$source"; printf ' %q' "${cfgcmd[@]}"; printf ')\n'
+      printf '  make   :'; printf ' %q' "${mkcmd[@]}"; printf '\n'
       return 0
     fi
     mkdir -p "$bdir"
+    printf '== %s build: %s/%s\n' "$role" "$task" "$label"
+    printf '  source : %s\n' "$source"
+    printf '  build  : %s\n' "$bdir"
     if [ "$need_config" -eq 1 ]; then
-      info "configuring $task/$label (regenerating .config)"
+      echo "  config : regenerate"
     else
-      info "configuring $task/$label (reusing existing .config)"
+      echo "  config : reuse"
     fi
     (cd "$source" && "${cfgcmd[@]}") || return 1
     printf '%s\n' "$config_fp" > "$cfgmarker"
-    info "building $task/$label (jobs=$jobs, compiler=$compiler) -> $bdir"
+    printf '  jobs   : %s\n' "$jobs"
+    printf '  compiler: %s\n' "$compiler"
     "${mkcmd[@]}" || return 1
     local bz=""
     for cand in "$bdir/arch/x86/boot/bzImage" "$bdir/arch/arm64/boot/Image" "$bdir/arch/arm/boot/zImage"; do
@@ -606,8 +611,9 @@ cmd_build() {
       echo "compiler=$compiler"
       echo "jobs=$jobs"
     } > "$KS_ART/$task/build-$label.txt"
-    info "built ($role): $bz"
-    info "meta  : $KS_ART/$task/build-$label.txt"
+    printf '== %s built: %s/%s\n' "$role" "$task" "$label"
+    printf '  kernel : %s\n' "$bz"
+    printf '  meta   : %s\n' "$KS_ART/$task/build-$label.txt"
   }
 
   local head branch dirty
@@ -637,7 +643,7 @@ cmd_build() {
     local base_variant="${variant}-base"
     local base_bdir="$KS_BUILD/$task/$base_variant"
     if [ "$dry_run" -eq 1 ]; then
-      echo "[baseline] worktree: $base_wt (reuse or create at $base_short)"
+      printf '== baseline worktree: %s (reuse or create at %s)\n' "$base_wt" "$base_short"
       _ks_build_tree "$base_wt" "$base_bdir" "$base_variant" baseline "$base_commit" detached 0
       return 0
     fi
