@@ -126,7 +126,7 @@ assigning the level.
   duplicate task. When a task is complete, run `ks patch` and `ks remove` to
   release its worktree and build directory. Use `ks clean` to remove build
   output while keeping the source worktree. `ks done` remains an alias for
-  `ks remove`.
+  `ks remove`. Removing a task keeps its branch in the mirror.
 - Do not send email replies or patches automatically.
 
 ## Upstream references
