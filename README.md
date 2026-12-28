@@ -20,12 +20,13 @@ From the repository root, link `ks` into `/usr/bin`:
 sudo ln -s "$PWD/scripts/ks" /usr/bin/ks
 ```
 
-If you prefer another `bin` directory, create the symlink there and ensure that
-directory is on your `PATH`. Then run `ks setup` to fetch the Linux mirror,
-create the reusable `base` task, and build it. Install `ccache` to share
-compiler cache entries with later task builds.
+If you prefer another `bin` directory, create the symlink there and ensure
+that directory is on your `PATH`.
 
-To do the setup manually instead:
+Run `ks setup` to fetch the Linux mirror, create the reusable `base` task, and
+build it.
+
+Or do the setup manually:
 
 ```bash
 mkdir -p mirrors
@@ -34,6 +35,9 @@ ks bases
 ks new base --base linux:master
 ks build base
 ```
+
+Install `ccache` to share compiler cache entries with later task builds. The
+script resolves its symlink to find the repository root.
 
 See the [documentation guide](docs/README.md) for repository conventions and
 [kernel testing with virtme-ng](docs/kernel-testing.md) for the local test
