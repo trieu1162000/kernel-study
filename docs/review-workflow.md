@@ -126,7 +126,7 @@ assigning the level.
   duplicate task. Use `ks clean <task>` to remove build output while keeping
   the source worktree. When a task is complete, run `ks patch` and
   `ks clean <task> --full` to release its worktree and build directory. Full
-  cleanup keeps the task branch in the mirror and refuses dirty worktrees
+  mode keeps the task branch in the mirror and refuses dirty worktrees
   unless `--force` is passed. Use `--variant` only without `--full`.
 - Do not send email replies or patches automatically.
 
