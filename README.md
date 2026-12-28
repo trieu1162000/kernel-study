@@ -12,6 +12,29 @@ focuses on zram.
 - benchmark harnesses, kernel config fragments, and test scripts.
 - curated measurement summaries with reproducibility instructions.
 
+## Getting started
+
+From the repository root, link `ks` into `/usr/bin`:
+
+```bash
+sudo ln -s "$PWD/scripts/ks" /usr/bin/ks
+```
+
+If you prefer another `bin` directory, create the symlink there and ensure that
+directory is on your `PATH`. Then run `ks setup` to fetch the Linux mirror,
+create the reusable `base` task, and build it. Install `ccache` to share
+compiler cache entries with later task builds.
+
+To do the setup manually instead:
+
+```bash
+mkdir -p mirrors
+git clone --mirror https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git mirrors/linux.git
+ks bases
+ks new base --base linux:master
+ks build base
+```
+
 See the [documentation guide](docs/README.md) for repository conventions and
 [kernel testing with virtme-ng](docs/kernel-testing.md) for the local test
 workflow. Study directories under `studies/<topic>/` hold topic-specific
