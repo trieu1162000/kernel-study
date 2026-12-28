@@ -131,16 +131,43 @@ task_meta() {
 
 cmd_bases() {
   local pat="${1:-}"
-  local m name
+  local m name ref commit date subject line
+  local ref_width count
   for m in "$KS_MIRRORS"/*.git; do
     [ -d "$m" ] || continue
     name=$(basename "$m" .git)
-    echo "== $name"
-    git --git-dir="$m" for-each-ref \
+    local -a rows=()
+    ref_width=3
+    count=0
+    while IFS=$'\t' read -r ref commit date subject; do
+      [ -n "$ref" ] || continue
+      if [ -n "$pat" ]; then
+        printf '%s\t%s\t%s\t%s\n' "$ref" "$commit" "$date" "$subject" |
+          grep -E -q -- "$pat" || continue
+      fi
+      subject=${subject//$'\t'/ }
+      subject=${subject//$'\r'/ }
+      line=$(printf '%s\t%s\t%s\t%s' "$ref" "$commit" "$date" "$subject")
+      rows+=("$line")
+      count=$((count + 1))
+      [ "$count" -lt 40 ] || break
+    done < <(
+      git --git-dir="$m" for-each-ref \
       --sort=-committerdate \
-      --format='  %(refname:short)  %(objectname:short)  %(committerdate:short)  %(subject)' \
-      refs/heads refs/remotes |
-      (if [ -n "$pat" ]; then grep -E -- "$pat" || true; else awk 'NR<=40'; fi)
+      --format='%(refname:short)%09%(objectname:short)%09%(committerdate:short)%09%(subject)' \
+      refs/heads refs/remotes
+    )
+    [ "${#rows[@]}" -gt 0 ] || continue
+    for line in "${rows[@]}"; do
+      IFS=$'\t' read -r ref _ _ _ <<<"$line"
+      [ "${#ref}" -le "$ref_width" ] || ref_width=${#ref}
+    done
+    echo "== $name"
+    printf '  %-*s  %-10s  %-10s  %s\n' "$ref_width" REF COMMIT DATE SUBJECT
+    for line in "${rows[@]}"; do
+      IFS=$'\t' read -r ref commit date subject <<<"$line"
+      printf '  %-*s  %-10s  %-10s  %s\n' "$ref_width" "$ref" "$commit" "$date" "$subject"
+    done
   done
 }
 
