@@ -9,10 +9,19 @@ incremental out-of-tree builds, paired baseline builds, and `sched_ext` tests.
 
 - Linux host with KVM (`/dev/kvm`). Without KVM, `vng` falls back to TCG and
   runs much slower.
-- `qemu-system-x86_64` and `virtme-ng` (`vng`, `virtme-configkernel`) on
-  `PATH`.
-- kernel build dependencies and a kernel source tree managed under the local
-  `ks` workspace.
+- `qemu-system-x86_64` and `virtme-ng` >= 1.26 (`vng`,
+  `virtme-configkernel`) on `PATH`. `ks build` needs
+  `virtme-configkernel --no-update` (added in 1.23) and `--configitem`
+  (added in 1.26). Older distro packages, such as 1.22 on Ubuntu 24.04,
+  fail with `unrecognized arguments`. Install a newer release with
+  `pip3 install --user --upgrade virtme-ng` and ensure
+  `$HOME/.local/bin` precedes `/usr/bin` on `PATH`.
+- kernel build dependencies and a kernel source tree managed under the
+  local `ks` workspace. Keep the source tree clean of in-tree build
+  leftovers such as `.config` and `include/config/` because `ks` uses
+  out-of-tree `O=<build-dir>` builds and `make` refuses a dirty source
+  tree with `The source tree is not clean`. Run `make mrproper` in the
+  affected `src/<task>` worktree to clean it.
 - a writable out-of-tree build directory for the kernel.
 
 ## 1. Minimal workflow for a kernel fix

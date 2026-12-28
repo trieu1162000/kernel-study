@@ -11,6 +11,24 @@ harnesses, and curated results for Linux kernel subsystems.
 [virtme-ng](https://github.com/arighi/virtme-ng)).
 - Supporting kernel contributing (review workflows (mirror sashiko's style), patch generating, and so on).
 
+## Prerequisites
+
+- Linux host with KVM (`/dev/kvm`), `qemu-system-x86_64`, standard kernel
+  build dependencies, and `virtme-ng` >= 1.26 (`vng`,
+  `virtme-configkernel`) on `PATH`.
+- `ks build` uses `virtme-configkernel --no-update` (added in 1.23) and
+  `--configitem` (added in 1.26). Older distro packages can fail with
+  `unrecognized arguments`. Install a newer release with
+  `pip3 install --user --upgrade virtme-ng` and put `$HOME/.local/bin` before
+  `/usr/bin` on `PATH`.
+- Keep kernel source worktrees under `src/` free of in-tree build leftovers
+  such as `.config` and `include/config/`. `ks build` uses out-of-tree
+  `O=<build-dir>` builds, and `make` refuses a dirty source tree with
+  `The source tree is not clean`. Run `make mrproper` in the affected worktree
+  to clean it.
+
+See [kernel testing with virtme-ng](docs/kernel-testing.md) for details.
+
 ## Getting started
 
 ### Install `ks`
