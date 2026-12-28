@@ -72,9 +72,9 @@ Commands:
                                     Export commits (and any uncommitted diff) to patches/<task>/
                                     --subject-prefix passes through to git format-patch
                                     Prints review reminder and git send-email --dry-run review command
-  clean <task> [--variant <name>]   Delete build/<task>[/<variant>] (source worktree kept)
-  done <task> [--force]             Export patches, delete build dir and remove worktree.
-                                    Refuses dirty worktree unless --force. Branch is kept.
+  clean <task> [--variant <name>] [--full] [--force]
+                                    Delete build output; --full also removes the source worktree
+                                    Full cleanup refuses dirty worktrees unless --force; branch is kept
   gc                                Prune worktrees and orphaned build dirs
   scx <subcmd> [args]               Build and test scx userspace schedulers (see: ks scx help)
   where <task>                      Print source/build/artifact paths for a task
@@ -99,7 +99,7 @@ Examples:
   ks review my-fix --full
   ks patch my-fix
   ks patch my-fix --subject-prefix 'PATCH sched_ext/for-7.5-fixes'
-  ks done my-fix
+  ks clean my-fix --full
 EOF
 }
 
@@ -885,18 +885,26 @@ cmd_patch() {
 }
 
 cmd_clean() {
-  local task="" variant=""
+  local task="" variant="" full=0 force=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --variant) [ $# -ge 2 ] || die "--variant needs an argument"; variant="$2"; shift 2 ;;
       --variant=*) variant="${1#*=}"; shift ;;
+      --full) full=1; shift ;;
+      --force|-f) force=1; shift ;;
       -h|--help) usage; exit 0 ;;
       -*) die "unknown clean option: $1" ;;
       *) [ -z "$task" ] || die "unexpected argument: $1"; task="$1"; shift ;;
     esac
   done
-  [ -n "$task" ] || die "usage: ks clean <task> [--variant <name>]"
+  [ -n "$task" ] || die "usage: ks clean <task> [--variant <name>] [--full] [--force]"
   [[ "$task" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "invalid task name: $task"
+  if [ "$full" -eq 1 ]; then
+    [ -z "$variant" ] || die "--variant cannot be used with --full"
+    cmd_clean_full "$task" "$force"
+    return
+  fi
+  [ "$force" -eq 0 ] || die "--force requires --full"
   if [ -n "$variant" ]; then
     local d="$KS_BUILD/$task/$variant"
     [ -e "$d" ] || die "nothing to clean: $d"
@@ -910,21 +918,12 @@ cmd_clean() {
   fi
 }
 
-cmd_done() {
-  local task="" force=0
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      --force|-f) force=1; shift ;;
-      -h|--help) usage; exit 0 ;;
-      -*) die "unknown done option: $1" ;;
-      *) [ -z "$task" ] || die "unexpected argument: $1"; task="$1"; shift ;;
-    esac
-  done
-  [ -n "$task" ] || die "usage: ks done <task> [--force]"
+cmd_clean_full() {
+  local task="$1" force="$2"
   local wt; wt=$(task_wt "$task")
   local dirty; dirty=$(git -C "$wt" status --porcelain | wc -l)
   if [ "$dirty" -gt 0 ] && [ "$force" -ne 1 ]; then
-    die "worktree has $dirty uncommitted change(s); commit/export first or pass --force"
+    die "worktree has $dirty uncommitted change(s); commit/export first or pass --full --force"
   fi
   # Export patches (best effort)
   if [ "$dirty" -gt 0 ]; then
@@ -991,7 +990,6 @@ case "$cmd" in
   run) cmd_run "$@" ;;
   patch) cmd_patch "$@" ;;
   clean) cmd_clean "$@" ;;
-  done) cmd_done "$@" ;;
   gc) cmd_gc "$@" ;;
   scx) exec "$SCRIPT_DIR/ks-scx" "$@" ;;
   where) cmd_where "$@" ;;

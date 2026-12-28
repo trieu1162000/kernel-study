@@ -123,8 +123,11 @@ assigning the level.
 - Apply valid fixes in the same task, rebuild and re-test, then amend the
   commit and regenerate the patch with `ks patch`.
 - If a separate baseline is required, use `ks rebase` instead of creating a
-  duplicate task. If a task is completed, run `ks patch` and `ks done` so
-  its worktree and build directory are released.
+  duplicate task. Use `ks clean <task>` to remove build output while keeping
+  the source worktree. When a task is complete, run `ks patch` and
+  `ks clean <task> --full` to release its worktree and build directory. Full
+  mode keeps the task branch in the mirror and refuses dirty worktrees
+  unless `--force` is passed. Use `--variant` only without `--full`.
 - Do not send email replies or patches automatically.
 
 ## Upstream references
