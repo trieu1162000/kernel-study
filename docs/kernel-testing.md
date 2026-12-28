@@ -5,6 +5,35 @@ using the host root filesystem through a read-only 9p mount with a temporary
 overlay. The `ks` helper wraps the local workflow for isolated task worktrees,
 incremental out-of-tree builds, paired baseline builds, and `sched_ext` tests.
 
+## Quick setup
+
+From the root of this repository, link `ks` into a directory on your `PATH`:
+
+```bash
+mkdir -p "$HOME/.local/bin"
+ln -s "$PWD/scripts/ks" "$HOME/.local/bin/ks"
+```
+
+If `~/.local/bin` is not already on your `PATH`, add it to `~/.bashrc` and
+reload the shell configuration:
+
+```bash
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$HOME/.bashrc"
+source "$HOME/.bashrc"
+```
+
+Verify the command resolves to this checkout and display its commands:
+
+```bash
+command -v ks
+ks help
+```
+
+The script resolves the symlink to find the repository root, so `KS_ROOT` is
+not needed for the usual setup. To make `ks` available to all users, create a
+symlink in `/usr/local/bin` instead, for example
+`sudo ln -s "$PWD/scripts/ks" /usr/local/bin/ks`.
+
 ## Requirements
 
 - Linux host with KVM (`/dev/kvm`). Without KVM, `vng` falls back to TCG and
