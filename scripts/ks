@@ -23,11 +23,12 @@ Workspace: ~/workspace/kernel_study (set KS_ROOT to override)
 
 Commands:
   bases [<pattern>]                 List branches/refs in all mirrors
-  setup [options]                   Create/fetch the Linux mirror and build a reusable base task
+  setup [options]                   Create/fetch a Linux mirror and build a reusable base task
       --mirror <name>               Mirror name (default: linux)
       --url <url>                   Mirror origin URL (default: upstream Linux)
+      --source <path>               Use an existing Linux repository as the mirror
       --base <ref>                  Base ref (default: master)
-      --task <name>                 Base task name (default: base)
+      --base-task <name>             Base task name (default: base)
       -j, --jobs <N>                Build jobs (default: KS_JOBS or nproc)
   new <task> [--base <ref>] [--mirror <name>]
                                     Create src/<task> worktree, branch task/<task>, build dir
@@ -146,17 +147,19 @@ cmd_bases() {
 cmd_setup() {
   local mirror="linux"
   local url="https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git"
-  local base="master" task="base" jobs="${KS_JOBS:-$(nproc)}"
+  local source="" base="master" base_task="base" jobs="${KS_JOBS:-$(nproc)}"
   while [ $# -gt 0 ]; do
     case "$1" in
       --mirror) [ $# -ge 2 ] || die "--mirror needs an argument"; mirror="$2"; shift 2 ;;
       --mirror=*) mirror="${1#*=}"; shift ;;
       --url) [ $# -ge 2 ] || die "--url needs an argument"; url="$2"; shift 2 ;;
       --url=*) url="${1#*=}"; shift ;;
+      --source) [ $# -ge 2 ] || die "--source needs an argument"; source="$2"; shift 2 ;;
+      --source=*) source="${1#*=}"; shift ;;
       --base) [ $# -ge 2 ] || die "--base needs an argument"; base="$2"; shift 2 ;;
       --base=*) base="${1#*=}"; shift ;;
-      --task) [ $# -ge 2 ] || die "--task needs an argument"; task="$2"; shift 2 ;;
-      --task=*) task="${1#*=}"; shift ;;
+      --base-task) [ $# -ge 2 ] || die "--base-task needs a task name"; base_task="$2"; shift 2 ;;
+      --base-task=*) base_task="${1#*=}"; shift ;;
       --jobs|-j) [ $# -ge 2 ] || die "$1 needs an argument"; jobs="$2"; shift 2 ;;
       --jobs=*|-j=*) jobs="${1#*=}"; shift ;;
       -j[0-9]*) jobs="${1#-j}"; shift ;;
@@ -166,18 +169,64 @@ cmd_setup() {
     esac
   done
   [[ "$mirror" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "invalid mirror name: $mirror"
-  [[ "$task" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "invalid task name: $task"
+  if [ -n "$base_task" ]; then
+    [[ "$base_task" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "invalid task name: $base_task"
+  fi
   [[ "$jobs" =~ ^[1-9][0-9]*$ ]] || die "invalid job count: $jobs"
   [ -n "$url" ] || die "mirror URL cannot be empty"
+  if [ -n "$source" ]; then
+    source=$(realpath -e "$source") || die "source path does not exist: $source"
+    git -C "$source" rev-parse --git-dir >/dev/null 2>&1 || die "source is not a Git repository: $source"
+  fi
 
   local md="$KS_MIRRORS/$mirror.git"
   mkdir -p "$KS_MIRRORS"
-  if [ ! -d "$md" ]; then
-    info "cloning mirror $mirror from $url"
-    git clone --mirror "$url" "$md" || die "failed to clone mirror: $url"
+  if [ -n "$source" ]; then
+    local source_gitdir source_is_bare backup
+    source_is_bare=$(git -C "$source" rev-parse --is-bare-repository)
+    if [ "$source_is_bare" = true ]; then
+      source_gitdir="$source"
+    else
+      source_gitdir=$(realpath -e "$source/$(git -C "$source" rev-parse --git-common-dir)") ||
+        die "cannot resolve Git directory for source: $source"
+    fi
+    case "$source_gitdir" in
+      "$md"/*) die "source Git directory is inside the mirror path; choose a source outside $md" ;;
+    esac
+    if [ -e "$md" ] || [ -L "$md" ]; then
+      if [ -L "$md" ] && [ "$(realpath -e "$md" 2>/dev/null || true)" = "$source_gitdir" ]; then
+        info "using existing source link for mirror $mirror"
+      elif git --git-dir="$md" rev-parse --is-bare-repository 2>/dev/null | grep -qx true; then
+        info "using existing mirror $mirror"
+      else
+        backup="$md.backup.$(date +%Y%m%d%H%M%S)"
+        [ ! -e "$backup" ] || die "backup path already exists: $backup"
+        info "preserving non-bare mirror path at $backup"
+        mv -- "$md" "$backup" || die "failed to move non-bare mirror path: $md"
+        if ! ln -s "$source_gitdir" "$md"; then
+          mv -- "$backup" "$md" || die "failed to restore $md from $backup"
+          die "failed to link source Git directory into mirror path: $md"
+        fi
+        info "linked mirror $mirror to $source_gitdir"
+      fi
+    else
+      ln -s "$source_gitdir" "$md" || die "failed to link source Git directory into mirror path: $md"
+      info "linked mirror $mirror to $source_gitdir"
+    fi
+    if ! git --git-dir="$md" remote get-url origin >/dev/null 2>&1; then
+      git --git-dir="$md" remote add origin "$url" || die "failed to add origin to mirror: $md"
+    fi
+    info "fetching mirror $mirror"
+    git --git-dir="$md" fetch --prune origin || die "failed to fetch mirror: $mirror"
+  elif [ ! -d "$md" ]; then
+      info "cloning mirror $mirror from $url"
+      git clone --mirror "$url" "$md" || die "failed to clone mirror: $url"
   else
     git --git-dir="$md" rev-parse --is-bare-repository 2>/dev/null | grep -qx true ||
-      die "mirror path is not a bare Git repository: $md"
+      die "mirror path is not a bare Git repository: $md
+To use an existing checkout, run:
+  ks setup --source /path/to/linux
+The non-bare path will be preserved as a timestamped backup."
     if ! git --git-dir="$md" remote get-url origin >/dev/null 2>&1; then
       git --git-dir="$md" remote add origin "$url" || die "failed to add origin to mirror: $md"
     fi
@@ -185,19 +234,18 @@ cmd_setup() {
     git --git-dir="$md" fetch --prune origin || die "failed to fetch mirror: $mirror"
   fi
 
-  if [ -d "$KS_SRC/$task" ]; then
-    info "reusing existing base task $task without changing its source"
+  if [ -d "$KS_SRC/$base_task" ]; then
+    info "reusing existing base task $base_task without changing its source"
   else
-    info "creating base task $task from $mirror:$base"
-    cmd_new "$task" --base "$mirror:$base"
+    info "creating base task $base_task from $mirror:$base"
+    cmd_new "$base_task" --base "$mirror:$base"
   fi
-
   if command -v ccache >/dev/null 2>&1; then
     info "ccache found; its compiler cache will be shared by subsequent task builds"
   else
     info "ccache not found; install ccache to share compiler cache across tasks"
   fi
-  cmd_build "$task" --jobs "$jobs"
+  cmd_build "$base_task" --jobs "$jobs"
 }
 
 cmd_new() {
