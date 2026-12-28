@@ -72,9 +72,10 @@ Commands:
                                     Export commits (and any uncommitted diff) to patches/<task>/
                                     --subject-prefix passes through to git format-patch
                                     Prints review reminder and git send-email --dry-run review command
-  clean <task> [--variant <name>]   Delete build/<task>[/<variant>] (source worktree kept)
-  done <task> [--force]             Export patches, delete build dir and remove worktree.
+  clean <task> [--variant <name>]   Delete build output only; keep the source worktree
+  remove <task> [--force]           Export patches, delete build output, and remove source worktree
                                     Refuses dirty worktree unless --force. Branch is kept.
+  done <task> [--force]             Alias for remove (legacy)
   gc                                Prune worktrees and orphaned build dirs
   scx <subcmd> [args]               Build and test scx userspace schedulers (see: ks scx help)
   where <task>                      Print source/build/artifact paths for a task
@@ -99,7 +100,7 @@ Examples:
   ks review my-fix --full
   ks patch my-fix
   ks patch my-fix --subject-prefix 'PATCH sched_ext/for-7.5-fixes'
-  ks done my-fix
+  ks remove my-fix
 EOF
 }
 
@@ -910,17 +911,17 @@ cmd_clean() {
   fi
 }
 
-cmd_done() {
+cmd_remove() {
   local task="" force=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --force|-f) force=1; shift ;;
       -h|--help) usage; exit 0 ;;
-      -*) die "unknown done option: $1" ;;
+      -*) die "unknown remove option: $1" ;;
       *) [ -z "$task" ] || die "unexpected argument: $1"; task="$1"; shift ;;
     esac
   done
-  [ -n "$task" ] || die "usage: ks done <task> [--force]"
+  [ -n "$task" ] || die "usage: ks remove <task> [--force]"
   local wt; wt=$(task_wt "$task")
   local dirty; dirty=$(git -C "$wt" status --porcelain | wc -l)
   if [ "$dirty" -gt 0 ] && [ "$force" -ne 1 ]; then
@@ -991,7 +992,7 @@ case "$cmd" in
   run) cmd_run "$@" ;;
   patch) cmd_patch "$@" ;;
   clean) cmd_clean "$@" ;;
-  done) cmd_done "$@" ;;
+  remove|done) cmd_remove "$@" ;;
   gc) cmd_gc "$@" ;;
   scx) exec "$SCRIPT_DIR/ks-scx" "$@" ;;
   where) cmd_where "$@" ;;
