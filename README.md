@@ -14,22 +14,14 @@ focuses on zram.
 
 ## Getting started
 
-From the repository root, link `ks` into a directory on your `PATH`. For a
-system-wide install:
+From the repository root, link `ks` into `/usr/bin`:
 
 ```bash
 sudo ln -s "$PWD/scripts/ks" /usr/bin/ks
 ```
 
-Or install it for the current user:
-
-```bash
-mkdir -p "$HOME/.local/bin"
-ln -s "$PWD/scripts/ks" "$HOME/.local/bin/ks"
-```
-
-If `~/.local/bin` is not on `PATH`, add it in your shell configuration before
-running `ks`.
+If you prefer another `bin` directory, create the symlink there and ensure
+that directory is on your `PATH`.
 
 Create a bare mirror of the upstream Linux repository, then list its refs and
 create a task worktree:
