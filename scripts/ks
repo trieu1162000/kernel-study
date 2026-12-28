@@ -61,6 +61,7 @@ Commands:
       --exec <cmd>                  Run command instead of interactive shell
       --exec-file <script>          Run a script file inside the guest via bash
       --root <dir>                  Pass rootfs/chroot to vng
+      --monitor                     Keep QEMU monitor enabled (default: disabled)
       --rwdir <dir>                 Pass rwdir to vng (repeatable)
       --disk <path>                 Attach disk to vng (repeatable)
       --append <arg>                Add kernel cmdline argument (repeatable)
@@ -706,7 +707,7 @@ run_variants() {
 }
 
 cmd_run() {
-  local task="" variant="default" cpus="4" memory="4G" user="root" exec_cmd="" exec_file="" root="" available="" append=() rwdirs=() disks=() extra=()
+  local task="" variant="default" cpus="4" memory="4G" user="root" exec_cmd="" exec_file="" root="" monitor=0 available="" append=() rwdirs=() disks=() extra=()
   while [ $# -gt 0 ]; do
     case "$1" in
       --variant)
@@ -734,6 +735,7 @@ cmd_run() {
       --exec-file=*) exec_file="${1#*=}"; shift ;;
       --root) [ $# -ge 2 ] || die "--root needs an argument"; root="$2"; shift 2 ;;
       --root=*) root="${1#*=}"; shift ;;
+      --monitor) monitor=1; shift ;;
       --rwdir) [ $# -ge 2 ] || die "--rwdir needs an argument"; rwdirs+=("$2"); shift 2 ;;
       --rwdir=*) rwdirs+=("${1#*=}"); shift ;;
       --disk) [ $# -ge 2 ] || die "--disk needs an argument"; disks+=("$2"); shift 2 ;;
@@ -764,6 +766,7 @@ cmd_run() {
   local cmd=(vng --run "$bdir" --cpus "$cpus" --memory "$memory" --user "$user")
   [ -n "$exec_cmd" ] && cmd+=(--exec "$exec_cmd")
   [ -n "$root" ] && cmd+=(--root "$root")
+  [ "$monitor" -eq 1 ] || cmd+=(--disable-monitor)
   local x has_lang=0 has_lcall=0
   for x in "${append[@]}"; do
     case "$x" in
