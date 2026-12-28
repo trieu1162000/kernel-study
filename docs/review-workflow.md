@@ -127,7 +127,7 @@ assigning the level.
   the source worktree. When a task is complete, run `ks patch` and
   `ks clean <task> --full` to release its worktree and build directory. Full
   cleanup keeps the task branch in the mirror and refuses dirty worktrees
-  unless `--force` is passed.
+  unless `--force` is passed. Use `--variant` only without `--full`.
 - Do not send email replies or patches automatically.
 
 ## Upstream references
