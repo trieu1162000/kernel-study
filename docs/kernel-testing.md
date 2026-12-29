@@ -81,9 +81,12 @@ The `scx` workflow builds a scheduler binary, stages it, and runs it against
 a chosen kernel task.
 
 ```bash
+# Create and enter a named sched_ext userspace workspace.
+ks scx setup scx-dev
+
 # Build and stage the patched scheduler plus its baseline.
 # Workspace resolution finds the workspace containing the scheduler crate.
-ks scx build scx_p2dq --with-base
+ks scx build scx_p2dq --src scx-dev --with-base
 ```
 
 Staged binaries and metadata are written under:

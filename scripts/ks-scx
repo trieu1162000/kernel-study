@@ -22,6 +22,12 @@ Usage: ks scx <command> [args]
 Build and test sched_ext userspace schedulers against kernels managed by ks.
 
 Commands:
+  setup [<name>] [options]          Create or reuse an scx Cargo workspace
+      --name <name>                 Workspace name (alternative to positional name)
+      --url <url>                   Repository URL (default: sched_ext/scx)
+      --source <path>               Clone from an existing local scx repository
+      --branch <branch>             Branch to check out after setup (default: remote default)
+      --remote <name>               Remote name for a local source clone (default: origin)
   status, list                      List scx Cargo workspaces and built binaries
   rebase, sync [<workspace|sched>] [options]
                                     Fetch upstream branch and rebase current scx branch
@@ -97,6 +103,8 @@ Environment:
   KS_SCX_TARGET_DIR                 Default CARGO_TARGET_DIR (default: <src>/target)
 
 Examples:
+  ks scx setup scx-dev
+  ks scx setup scx-dev --source /path/to/scx
   ks scx status
   ks scx rebase <workspace>
   ks scx rebase --src <workspace> --base upstream/main --autostash
@@ -111,6 +119,73 @@ Examples:
   ks scx run scx_lavd --src <workspace> --kernel <task> --script bench.sh
   ks scx run scx_p2dq --src <workspace> --kernel <task>
 EOF
+}
+
+cmd_setup() {
+  local name="" url="https://github.com/sched-ext/scx.git" source="" branch="" remote="origin"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --name) [ $# -ge 2 ] || die "--name needs an argument"; name="$2"; shift 2 ;;
+      --name=*) name="${1#*=}"; shift ;;
+      --url) [ $# -ge 2 ] || die "--url needs an argument"; url="$2"; shift 2 ;;
+      --url=*) url="${1#*=}"; shift ;;
+      --source) [ $# -ge 2 ] || die "--source needs an argument"; source="$2"; shift 2 ;;
+      --source=*) source="${1#*=}"; shift ;;
+      --branch) [ $# -ge 2 ] || die "--branch needs an argument"; branch="$2"; shift 2 ;;
+      --branch=*) branch="${1#*=}"; shift ;;
+      --remote) [ $# -ge 2 ] || die "--remote needs an argument"; remote="$2"; shift 2 ;;
+      --remote=*) remote="${1#*=}"; shift ;;
+      -h|--help) usage; exit 0 ;;
+      -*) die "unknown setup option: $1" ;;
+      *) [ -z "$name" ] || die "unexpected argument for setup: $1"; name="$1"; shift ;;
+    esac
+  done
+  [ -n "$name" ] || name="scx"
+  [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "invalid workspace name: $name"
+  [ -n "$url" ] || die "repository URL cannot be empty"
+  [[ "$remote" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "invalid remote name: $remote"
+
+  local target="$KS_SCX_STUDIES/$name"
+  mkdir -p "$KS_SCX_STUDIES"
+  if [ -e "$target" ] || [ -L "$target" ]; then
+    [ -d "$target" ] || die "workspace path exists but is not a directory: $target"
+    [ -f "$target/Cargo.toml" ] || die "existing workspace has no Cargo.toml: $target"
+    git -C "$target" rev-parse --git-dir >/dev/null 2>&1 ||
+      die "existing workspace is not a Git repository: $target"
+    info "reusing scx workspace $name at $target"
+  else
+    if [ -n "$source" ]; then
+      source=$(realpath -e "$source") || die "source path does not exist: $source"
+      [ -f "$source/Cargo.toml" ] || die "source is not an scx Cargo workspace: $source"
+      git -C "$source" rev-parse --git-dir >/dev/null 2>&1 ||
+        die "source is not a Git repository: $source"
+      info "cloning scx workspace $name from $source"
+      git clone --no-hardlinks "$source" "$target" ||
+        die "failed to clone scx workspace from $source"
+      if [ "$remote" != "origin" ] && git -C "$target" remote get-url origin >/dev/null 2>&1; then
+        git -C "$target" remote rename origin "$remote" ||
+          die "failed to rename source remote to $remote"
+      fi
+      if ! git -C "$target" remote get-url origin >/dev/null 2>&1; then
+        git -C "$target" remote add origin "$url" ||
+          die "failed to configure origin in $target"
+      fi
+    else
+      info "cloning scx workspace $name from $url"
+      git clone "$url" "$target" || die "failed to clone scx workspace: $url"
+    fi
+  fi
+
+  if [ -n "$branch" ]; then
+    git -C "$target" show-ref --verify --quiet "refs/remotes/$remote/$branch" &&
+      git -C "$target" switch "$branch" ||
+      git -C "$target" switch --track -c "$branch" "$remote/$branch" ||
+      die "failed to switch scx workspace to branch: $branch"
+  fi
+
+  info "scx workspace ready: $target"
+  info "use: ks scx status"
+  info "build: ks scx build <scheduler> --src $name"
 }
 
 resolve_scx_src() {
@@ -274,6 +349,8 @@ resolve_scx_base_ref() {
     default_remote="upstream"
   elif git -C "$src" remote | grep -qx "origin"; then
     default_remote="origin"
+  else
+    default_remote=$(git -C "$src" remote | head -1)
   fi
 
   if [ -z "$explicit_base" ]; then
@@ -1406,6 +1483,7 @@ cmd_clean() {
 cmd="${1:-help}"
 [ $# -gt 0 ] && shift
 case "$cmd" in
+  setup) cmd_setup "$@" ;;
   status|list) cmd_status "$@" ;;
   rebase|sync) cmd_rebase "$@" ;;
   review) cmd_review "$@" ;;
