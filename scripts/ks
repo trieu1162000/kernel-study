@@ -765,7 +765,20 @@ cmd_run() {
   [ -d "$bdir" ] || die "build dir not found: $bdir. Available built variants for $task: $available (run: ks build $task --variant $variant)"
   [ "$(find "$bdir" -maxdepth 5 -type f \( -name bzImage -o -name Image -o -name zImage \) | wc -l)" -gt 0 ] ||
     die "no kernel image in $bdir. Available built variants for $task: $available (build this variant first)"
-  local guest_signature='printf "kernel-study\nkernel version: %s %s\n" "$(uname -r)" "$(uname -m)"'
+  local -a signature_lines=(
+    "  _                        _           _             _       "
+    " | | _____ _ __ _ __   ___| |      ___| |_ _   _  __| |_   _ "
+    " | |/ / _ \\ '__| '_ \\ / _ \\ |_____/ __| __| | | |/ _\` | | | |"
+    " |   <  __/ |  | | | |  __/ |_____\\__ \\ |_| |_| | (_| | |_| |"
+    " |_|\\_\\___|_|  |_| |_|\\___|_|     |___/\\__|\\__,_|\\__,_|\\__, |"
+    "                                                       |___/ "
+  )
+  local guest_signature='printf "%s\n"'
+  local line
+  for line in "${signature_lines[@]}"; do
+    guest_signature+=" $(printf '%q' "$line")"
+  done
+  guest_signature+='; printf " kernel version: %s %s\n" "$(uname -r)" "$(uname -m)"'
   if [ -n "$exec_cmd" ]; then
     exec_cmd="$guest_signature; $exec_cmd"
   else
