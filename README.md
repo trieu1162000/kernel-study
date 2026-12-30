@@ -59,25 +59,6 @@ ks new base --base linux:master
 ks build base
 ```
 
-### Set up an scx userspace workspace
-
-Clone the sched_ext userspace repository into a named workspace:
-
-```bash
-ks scx setup scx-dev
-ks scx status
-```
-
-To clone from an existing local checkout or start from a specific branch:
-
-```bash
-ks scx setup scx-dev --source $HOME/workspace/sched_ext/scx
-ks scx setup scx-dev --branch main
-```
-
-Workspaces are stored under `studies/sched_ext/scx/<name>`. Use `--src
-<name>` or the workspace name where a command expects it.
-
 ### Other
 * **Conventions:** [Documentation guide](docs/README.md)
 * **Testing:** [Kernel testing with virtme-ng](docs/kernel-testing.md)
