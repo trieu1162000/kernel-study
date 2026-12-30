@@ -64,6 +64,8 @@ Useful details:
   `.config` and compiles incrementally.
 - Changing `--config`, `--configitem`, or `--compiler` regenerates `.config`
   and rebuilds affected objects while retaining the build directory.
+- `ks build` always enables `CONFIG_VIRTIO_CONSOLE=y` so virtme-ng can connect
+  `--exec` scripts and interactive input through its virtio-serial port.
 - `build/<task>/<variant>/.ks-config-hash` records the requested config
   fingerprint so a config change is not silently skipped.
 - `ks run` defaults to four guest CPUs, `4G` memory, and the `root` user.

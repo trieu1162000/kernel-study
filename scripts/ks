@@ -566,6 +566,7 @@ cmd_build() {
   local config_fp
   config_fp=$({
     printf 'compiler=%s\n' "$compiler"
+    printf 'configitem=CONFIG_VIRTIO_CONSOLE=y\n'
     for cfg in "${resolved_cfg[@]}"; do
       printf 'config=%s\n' "$cfg"
       sha256sum "$cfg" | awk '{print $1}'
@@ -590,6 +591,7 @@ cmd_build() {
     [ "$need_config" -eq 0 ] && cfgcmd+=(--no-update)
     for cfg in "${resolved_cfg[@]}"; do cfgcmd+=(--custom "$cfg"); done
     for cfg in "${items[@]}"; do cfgcmd+=(--configitem "$cfg"); done
+    cfgcmd+=(--configitem CONFIG_VIRTIO_CONSOLE=y)
     cfgcmd+=("O=$bdir" "${envs[@]}")
     local mkcmd=(make -s -C "$source" "O=$bdir" -j"$jobs" "LOCALVERSION=-$task" "${envs[@]}" "$target" modules)
     if [ "$dry_run" -eq 1 ]; then
