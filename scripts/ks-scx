@@ -1156,7 +1156,6 @@ stop_sched() {
 }
 trap 'stop_sched; rm -f "$LOG"' EXIT
 
-echo "ks scx: kernel=$(uname -r) bin=$SCX_BIN"
 if [ ! -e /sys/kernel/sched_ext/state ]; then
   echo "ks scx: error: /sys/kernel/sched_ext/state missing (CONFIG_SCHED_CLASS_EXT disabled?)" >&2
   exit 1
@@ -1195,6 +1194,7 @@ fi
 
 ops=$(cat /sys/kernel/sched_ext/root/ops 2>/dev/null || echo unknown)
 echo "ks scx: state=enabled ops=$ops pid=$SCX_PID"
+echo "scheduler: $SCX_SCHED"
 
 WORKLOAD_RC=0
 if [ -n "$WORKLOAD" ]; then
@@ -1351,7 +1351,6 @@ cleanup() {
   return "$rc"
 }
 trap cleanup EXIT
-echo "ks scx: kernel=$(uname -r) bin=$SCX_BIN"
 if [ ! -e /sys/kernel/sched_ext/state ]; then
   echo "ks scx: error: /sys/kernel/sched_ext/state missing (CONFIG_SCHED_CLASS_EXT disabled?)" >&2
   exit 1
@@ -1389,8 +1388,8 @@ fi
 ops=$(cat /sys/kernel/sched_ext/root/ops 2>/dev/null || echo unknown)
 echo "ks scx: state=enabled ops=$ops pid=$SCX_PID log=$LOG"
 echo "ks scx: interactive shell active as user=$GUEST_USER; exit the shell to stop the scheduler"
+echo "scheduler: $SCX_SCHED"
 KERNEL_REL=$(uname -r)
-KERNEL_REL=${KERNEL_REL%-virtme}
 export PS1="${KERNEL_REL} ${SCX_SCHED} \w# "
 export PROMPT_DIRTRIM=2
 export LANG=C.UTF-8

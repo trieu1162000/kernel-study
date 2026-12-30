@@ -591,7 +591,7 @@ cmd_build() {
     for cfg in "${resolved_cfg[@]}"; do cfgcmd+=(--custom "$cfg"); done
     for cfg in "${items[@]}"; do cfgcmd+=(--configitem "$cfg"); done
     cfgcmd+=("O=$bdir" "${envs[@]}")
-    local mkcmd=(make -s -C "$source" "O=$bdir" -j"$jobs" LOCALVERSION=-virtme "${envs[@]}" "$target" modules)
+    local mkcmd=(make -s -C "$source" "O=$bdir" -j"$jobs" "LOCALVERSION=-$task" "${envs[@]}" "$target" modules)
     if [ "$dry_run" -eq 1 ]; then
       printf '== %s build: %s/%s\n' "$role" "$task" "$label"
       printf '  source : %s\n' "$source"
@@ -763,8 +763,14 @@ cmd_run() {
   [ -d "$bdir" ] || die "build dir not found: $bdir. Available built variants for $task: $available (run: ks build $task --variant $variant)"
   [ "$(find "$bdir" -maxdepth 5 -type f \( -name bzImage -o -name Image -o -name zImage \) | wc -l)" -gt 0 ] ||
     die "no kernel image in $bdir. Available built variants for $task: $available (build this variant first)"
+  local guest_signature='printf "kernel-study\nkernel version: %s %s\n" "$(uname -r)" "$(uname -m)"'
+  if [ -n "$exec_cmd" ]; then
+    exec_cmd="$guest_signature; $exec_cmd"
+  else
+    exec_cmd="$guest_signature; export PS1=\"\$(uname -r) \w# \"; export PROMPT_DIRTRIM=2; exec bash --norc -i"
+  fi
   local cmd=(vng --run "$bdir" --cpus "$cpus" --memory "$memory" --user "$user")
-  [ -n "$exec_cmd" ] && cmd+=(--exec "$exec_cmd")
+  cmd+=(--exec "$exec_cmd")
   [ -n "$root" ] && cmd+=(--root "$root")
   [ "$monitor" -eq 1 ] || cmd+=(--disable-monitor)
   local x has_lang=0 has_lcall=0

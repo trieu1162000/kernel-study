@@ -125,9 +125,9 @@ that user. The `--user` default is `root`. Pressing `Ctrl-C` interrupts the
 foreground guest command without stopping the VM or the scheduler. Exit the
 shell with `exit` or `Ctrl-D` to stop the scheduler.
 
-The interactive prompt shows the running kernel version without the `-virtme`
-localversion suffix, the scheduler name, and the current directory, for
-example `7.4.0 scx_p2dq ~/workspace/kernel_study#`. The directory uses Bash
+The interactive prompt shows the running kernel version (including the task
+localversion suffix), the scheduler name, and the current directory, for
+example `7.4.0-my-fix scx_p2dq ~/workspace/kernel_study#`. The directory uses Bash
 `\w` with `PROMPT_DIRTRIM=2`, so `$HOME` is abbreviated as `~` and deep paths
 stay compact. The PTY provides normal line editing, Tab completion, and
 UTF-8 input for Vietnamese and other non-ASCII text. Toggle any host input
