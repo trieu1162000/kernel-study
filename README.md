@@ -59,6 +59,27 @@ ks new base --base linux:master
 ks build base
 ```
 
+### Run a VM for testing
+Boot the built kernel interactively or run a single command with `--exec`:
+
+```bash
+ks run base
+ks run base --exec 'uname -mr'
+```
+
+```text
+  _                        _           _             _
+ | | _____ _ __ _ __   ___| |      ___| |_ _   _  __| |_   _
+ | |/ / _ \ '__| '_ \ / _ \ |_____/ __| __| | | |/ _` | | | |
+ |   <  __/ |  | | | |  __/ |_____\__ \ |_| |_| | (_| | |_| |
+ |_|\_\___|_|  |_| |_|\___|_|     |___/\__|\__,_|\__,_|\__, |
+                                                       |___/
+   kernel version: 7.4.0-base x86_64
+   (CTRL+d to exit)
+
+root@virtme-ng:#
+```
+
 ### Other
 * **Conventions:** [Documentation guide](docs/README.md)
 * **Testing:** [Kernel testing with virtme-ng](docs/kernel-testing.md)
