@@ -23,12 +23,13 @@ Workspace: ~/workspace/kernel_study (set KS_ROOT to override)
 
 Commands:
   bases [<pattern>]                 List branches/refs in all mirrors
-  setup [options]                   Create/fetch a Linux mirror and build a reusable base task
+  setup [options]                   Initialize missing workspace steps (guest init, mirror, base task)
       --mirror <name>               Mirror name (default: linux)
       --url <url>                   Mirror origin URL (default: upstream Linux)
       --source <path>               Use an existing Linux repository as the mirror
       --base <ref>                  Base ref (default: master)
       --base-task <name>             Base task name (default: base)
+      --fetch                       Fetch mirror even if it already exists
       -j, --jobs <N>                Build jobs (default: KS_JOBS or nproc)
   new <task> [--base <ref>] [--mirror <name>]
                                     Create src/<task> worktree, branch task/<task>, build dir
@@ -198,7 +199,7 @@ install_ks_guest_init() {
   fi
   if [ "$verbose" -eq 1 ]; then
     info "virtme guest dir is not writable ($guest_dir), keeping stock virtme-ng banner"
-    info "to install the kernel-study guest init system-wide, run:"
+    info "optional: to enable the kernel-study guest init system-wide, run:"
     echo "  sudo install -Dm755 $KS_ROOT/tools/virtme-ng-init $init_dst"
   fi
 }
@@ -207,6 +208,7 @@ cmd_setup() {
   local mirror="linux"
   local url="https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git"
   local source="" base="master" base_task="base" jobs="${KS_JOBS:-$(nproc)}"
+  local fetch_mirror=0 explicit_base_task=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --mirror) [ $# -ge 2 ] || die "--mirror needs an argument"; mirror="$2"; shift 2 ;;
@@ -217,8 +219,9 @@ cmd_setup() {
       --source=*) source="${1#*=}"; shift ;;
       --base) [ $# -ge 2 ] || die "--base needs an argument"; base="$2"; shift 2 ;;
       --base=*) base="${1#*=}"; shift ;;
-      --base-task) [ $# -ge 2 ] || die "--base-task needs a task name"; base_task="$2"; shift 2 ;;
-      --base-task=*) base_task="${1#*=}"; shift ;;
+      --base-task) [ $# -ge 2 ] || die "--base-task needs a task name"; base_task="$2"; explicit_base_task=1; shift 2 ;;
+      --base-task=*) base_task="${1#*=}"; explicit_base_task=1; shift ;;
+      --fetch) fetch_mirror=1; shift ;;
       --jobs|-j) [ $# -ge 2 ] || die "$1 needs an argument"; jobs="$2"; shift 2 ;;
       --jobs=*|-j=*) jobs="${1#*=}"; shift ;;
       -j[0-9]*) jobs="${1#-j}"; shift ;;
@@ -237,6 +240,8 @@ cmd_setup() {
     source=$(realpath -e "$source") || die "source path does not exist: $source"
     git -C "$source" rev-parse --git-dir >/dev/null 2>&1 || die "source is not a Git repository: $source"
   fi
+
+  install_ks_guest_init 1
 
   local md="$KS_MIRRORS/$mirror.git"
   mkdir -p "$KS_MIRRORS"
@@ -275,11 +280,15 @@ cmd_setup() {
     if ! git --git-dir="$md" remote get-url origin >/dev/null 2>&1; then
       git --git-dir="$md" remote add origin "$url" || die "failed to add origin to mirror: $md"
     fi
-    info "fetching mirror $mirror"
-    git --git-dir="$md" fetch --prune origin || die "failed to fetch mirror: $mirror"
+    if [ "$fetch_mirror" -eq 1 ]; then
+      info "fetching mirror $mirror"
+      git --git-dir="$md" fetch --prune origin || die "failed to fetch mirror: $mirror"
+    else
+      info "mirror $mirror ready (skipping fetch, pass --fetch to update)"
+    fi
   elif [ ! -d "$md" ]; then
-      info "cloning mirror $mirror from $url"
-      git clone --mirror "$url" "$md" || die "failed to clone mirror: $url"
+    info "cloning mirror $mirror from $url"
+    git clone --mirror "$url" "$md" || die "failed to clone mirror: $url"
   else
     git --git-dir="$md" rev-parse --is-bare-repository 2>/dev/null | grep -qx true ||
       die "mirror path is not a bare Git repository: $md
@@ -289,13 +298,35 @@ The non-bare path will be preserved as a timestamped backup."
     if ! git --git-dir="$md" remote get-url origin >/dev/null 2>&1; then
       git --git-dir="$md" remote add origin "$url" || die "failed to add origin to mirror: $md"
     fi
-    info "fetching mirror $mirror"
-    git --git-dir="$md" fetch --prune origin || die "failed to fetch mirror: $mirror"
+    if [ "$fetch_mirror" -eq 1 ]; then
+      info "fetching mirror $mirror"
+      git --git-dir="$md" fetch --prune origin || die "failed to fetch mirror: $mirror"
+    else
+      info "mirror $mirror already exists (skipping fetch, pass --fetch to update)"
+    fi
+  fi
+
+  local has_tasks=0 d
+  if [ -d "$KS_SRC" ]; then
+    for d in "$KS_SRC"/*; do
+      [ -d "$d" ] || continue
+      [ "$(basename "$d")" = ".base" ] && continue
+      has_tasks=1
+      break
+    done
+  fi
+  if [ "$explicit_base_task" -eq 0 ] && [ "$has_tasks" -eq 1 ] && [ ! -d "$KS_SRC/$base_task" ]; then
+    info "workspace already has task(s) under src/ (skipping $base_task creation and build, pass --base-task <name> to create one)"
+    return 0
   fi
 
   if [ -d "$KS_SRC/$base_task" ]; then
-    info "reusing existing base task $base_task without changing its source"
+    info "base task $base_task already exists (skipping)"
   else
+    if ! git --git-dir="$md" rev-parse --verify "${base}^{commit}" >/dev/null 2>&1; then
+      info "fetching mirror $mirror for ref $base"
+      git --git-dir="$md" fetch --prune origin || die "failed to fetch mirror: $mirror"
+    fi
     info "creating base task $base_task from $mirror:$base"
     cmd_new "$base_task" --base "$mirror:$base"
   fi
@@ -304,8 +335,12 @@ The non-bare path will be preserved as a timestamped backup."
   else
     info "ccache not found; install ccache to share compiler cache across tasks"
   fi
-  install_ks_guest_init 1
-  cmd_build "$base_task" --jobs "$jobs"
+  if [ -d "$KS_BUILD/$base_task/default" ] &&
+     [ "$(find "$KS_BUILD/$base_task/default" -maxdepth 5 -type f \( -name bzImage -o -name Image -o -name zImage \) | wc -l)" -gt 0 ]; then
+    info "base kernel $base_task/default already built (skipping)"
+  else
+    cmd_build "$base_task" --jobs "$jobs"
+  fi
 }
 
 cmd_new() {
