@@ -1222,7 +1222,7 @@ fi
 exit "$WORKLOAD_RC"
 EOF
   } > "$wrapper"
-  chmod +x "$wrapper"
+  chmod 0755 "$wrapper"
 
   local rcmd=("$KS_ROOT/scripts/ks" run "$kernel" --variant "$variant" --cpus "$cpus" --memory "$memory" --exec-file "$wrapper")
   local x
@@ -1422,11 +1422,11 @@ exit "$shell_rc"
 INTERACTIVE_EOF
     fi
   } > "$wrapper"
-  chmod +x "$wrapper"
+  chmod 0755 "$wrapper"
 
   local rcmd=("$KS_ROOT/scripts/ks" run "$kernel" --variant "$variant" --cpus "$cpus" --memory "$memory")
   if [ "$interactive" -eq 1 ]; then
-    rcmd+=(--user root --append virtme_user=root)
+    rcmd+=(--user root --append virtme_user=root --append "virtme_ks_sched=$sched")
   else
     rcmd+=(--exec-file "$wrapper")
     if [ "$guest_user" != "root" ]; then

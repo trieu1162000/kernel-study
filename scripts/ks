@@ -172,6 +172,37 @@ cmd_bases() {
   done
 }
 
+install_ks_guest_init() {
+  local verbose="${1:-0}"
+  [ "$(uname -m)" = x86_64 ] || return 0
+  [ -x "$KS_ROOT/tools/virtme-ng-init" ] || return 0
+  local guest_dir="" init_dst="" py vng_py=""
+  vng_py=$(sed -n '1s/^#!\s*//p' "$(command -v vng 2>/dev/null || echo /dev/null)" | awk '{print $1}')
+  for py in python3 "$vng_py"; do
+    [ -n "$py" ] && { [ -x "$py" ] || [ -x "$(command -v "$py" 2>/dev/null)" ]; } || continue
+    guest_dir=$("$py" -c 'import virtme,os;p=os.path.join(os.path.dirname(virtme.__file__),"guest");print(p if os.path.isdir(p) else "")' 2>/dev/null || true)
+    [ -n "$guest_dir" ] && break
+  done
+  [ -n "$guest_dir" ] || return 0
+  init_dst="$guest_dir/bin/virtme-ng-init"
+  if grep -qa virtme_ks_sched "$init_dst" 2>/dev/null; then
+    [ "$verbose" -eq 1 ] && info "kernel-study guest init already installed at $init_dst"
+    return 0
+  fi
+  if mkdir -p "$guest_dir/bin" 2>/dev/null && [ -w "$guest_dir/bin" ]; then
+    [ -e "$init_dst" ] && [ ! -e "$init_dst.orig" ] && cp -p "$init_dst" "$init_dst.orig"
+    if cp -p "$KS_ROOT/tools/virtme-ng-init" "$init_dst" 2>/dev/null; then
+      [ "$verbose" -eq 1 ] && info "installed kernel-study guest init at $init_dst"
+    fi
+    return 0
+  fi
+  if [ "$verbose" -eq 1 ]; then
+    info "virtme guest dir is not writable ($guest_dir), keeping stock virtme-ng banner"
+    info "to install the kernel-study guest init system-wide, run:"
+    echo "  sudo install -Dm755 $KS_ROOT/tools/virtme-ng-init $init_dst"
+  fi
+}
+
 cmd_setup() {
   local mirror="linux"
   local url="https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git"
@@ -273,6 +304,7 @@ The non-bare path will be preserved as a timestamped backup."
   else
     info "ccache not found; install ccache to share compiler cache across tasks"
   fi
+  install_ks_guest_init 1
   cmd_build "$base_task" --jobs "$jobs"
 }
 
@@ -591,7 +623,7 @@ cmd_build() {
     for cfg in "${resolved_cfg[@]}"; do cfgcmd+=(--custom "$cfg"); done
     for cfg in "${items[@]}"; do cfgcmd+=(--configitem "$cfg"); done
     cfgcmd+=("O=$bdir" "${envs[@]}")
-    local mkcmd=(make -s -C "$source" "O=$bdir" -j"$jobs" LOCALVERSION=-virtme "${envs[@]}" "$target" modules)
+    local mkcmd=(make -s -C "$source" "O=$bdir" -j"$jobs" "LOCALVERSION=-$task" "${envs[@]}" "$target" modules)
     if [ "$dry_run" -eq 1 ]; then
       printf '== %s build: %s/%s\n' "$role" "$task" "$label"
       printf '  source : %s\n' "$source"
@@ -624,6 +656,7 @@ cmd_build() {
       [ -f "$cand" ] && { bz="$cand"; break; }
     done
     [ -n "$bz" ] || { echo "ks: build finished but no kernel image found under $bdir" >&2; return 1; }
+    mkdir -p "$KS_ART/$task"
     {
       echo "task=$task"
       echo "variant=$label"
@@ -763,6 +796,7 @@ cmd_run() {
   [ -d "$bdir" ] || die "build dir not found: $bdir. Available built variants for $task: $available (run: ks build $task --variant $variant)"
   [ "$(find "$bdir" -maxdepth 5 -type f \( -name bzImage -o -name Image -o -name zImage \) | wc -l)" -gt 0 ] ||
     die "no kernel image in $bdir. Available built variants for $task: $available (build this variant first)"
+  install_ks_guest_init 0
   local cmd=(vng --run "$bdir" --cpus "$cpus" --memory "$memory" --user "$user")
   [ -n "$exec_cmd" ] && cmd+=(--exec "$exec_cmd")
   [ -n "$root" ] && cmd+=(--root "$root")

@@ -42,6 +42,11 @@ ks setup --source $HOME/workspace/external/linux
 * `--source <path>`: Links the local repo's `.git` metadata into `mirrors/linux.git`
 (backs up any existing non-bare directory with a timestamp).
 * `--base-task <name>`: Sets a custom base task name instead of `base`.
+* Guest banner (optional): `ks setup` installs
+  [tools/virtme-ng-init](tools/virtme-ng-init) when `virtme-ng`'s
+  `guest/bin` directory is writable, or prints the `sudo install` command
+  for system packages. See
+  [Guest banner](docs/kernel-testing.md#guest-banner).
 
 ### Manual setup (Alternative)
 To prepare the mirror and base task manually instead of using `ks setup`:
@@ -83,6 +88,7 @@ Workspaces are stored under `studies/sched_ext/scx/<name>`. Use `--src
 - `docs/` — documentation guide, methodology, and shared figures.
 - `studies/<topic>/` — per-topic study notes, harnesses, and results.
 - `configs/` — reusable kernel configuration fragments.
+- `tools/` — custom `x86_64` `virtme-ng-init` binary for the guest banner.
 - `tests/` — repository checks.
 - `.github/` — continuous integration checks.
 - `.githooks/` — commit-message validation hook.
