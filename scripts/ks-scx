@@ -66,8 +66,8 @@ Commands:
       --bin <path>                  Explicit scheduler binary path
       --base                        Use staged <sched>-base binary
       --profile <name>              Binary profile subdir (default: release)
-      --cpus <N>                    Guest CPUs (default: 4)
-      --memory <size>               Guest memory (default: 4G)
+      --cpus <N>                    Guest CPUs (default: 2)
+      --memory <size>               Guest memory (default: 2G)
       --sched-args <str>            Extra flags string passed to the scheduler
       --workload <cmd>              Command run while the scheduler is enabled
       --duration <sec>              Sleep duration when --workload is omitted (default: 3)
@@ -82,8 +82,8 @@ Commands:
       --bin <path>                  Explicit scheduler binary path
       --base                        Use staged <sched>-base binary
       --profile <name>              Binary profile subdir (default: release)
-      --cpus <N>                    Guest CPUs (default: 4)
-      --memory <size>               Guest memory (default: 4G)
+      --cpus <N>                    Guest CPUs (default: 2)
+      --memory <size>               Guest memory (default: 2G)
       --user <name>                 Guest shell or custom command user (default: root)
       --sched-args <str>            Extra flags for interactive auto-start
       --ready-timeout <sec>         Seconds to wait for state=enabled (default: 20)
@@ -1059,7 +1059,7 @@ cmd_build() {
 
 cmd_test() {
   local sched="" kernel="" variant="default" src_spec="" explicit_bin="" use_base=0 profile="release"
-  local cpus="4" memory="4G" sched_args="" workload="" duration="3" ready_timeout="20"
+  local cpus="2" memory="2G" sched_args="" workload="" duration="3" ready_timeout="20"
   local rwdirs=() appends=() extra_sched_args=()
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -1237,7 +1237,7 @@ EOF
 
 cmd_run() {
   local sched="" kernel="" variant="default" src_spec="" explicit_bin="" use_base=0 profile="release"
-  local cpus="4" memory="4G" script_file="" exec_cmd="" guest_user="root"
+  local cpus="2" memory="2G" script_file="" exec_cmd="" guest_user="root"
   local sched_args="" ready_timeout="20"
   local rwdirs=() appends=()
   while [ $# -gt 0 ]; do

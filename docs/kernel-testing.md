@@ -66,7 +66,7 @@ Useful details:
   and rebuilds affected objects while retaining the build directory.
 - `build/<task>/<variant>/.ks-config-hash` records the requested config
   fingerprint so a config change is not silently skipped.
-- `ks run` defaults to four guest CPUs, `4G` memory, and the `root` user.
+- `ks run` defaults to two guest CPUs, `2G` memory, and the `root` user.
 - `ks run` passes `LANG=C.UTF-8` and `LC_ALL=C.UTF-8` to the guest kernel
   command line so readline and terminal input handle UTF-8 characters, including
   Vietnamese text. Pass `--append LANG=...` or `--append LC_ALL=...` to override

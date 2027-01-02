@@ -56,8 +56,8 @@ Commands:
       -- <extra args>               Reserved (currently unused)
   run <task> [options]              Boot a built kernel with virtme-ng
       --variant <name>              Build variant (default: default)
-      --cpus <N>                    Guest CPUs (default: 4)
-      --memory <size>               Guest memory (default: 4G)
+      --cpus <N>                    Guest CPUs (default: 2)
+      --memory <size>               Guest memory (default: 2G)
       --user <name>                 Guest user (default: root)
       --exec <cmd>                  Run command instead of interactive shell
       --exec-file <script>          Run a script file inside the guest via bash
@@ -775,7 +775,7 @@ run_variants() {
 }
 
 cmd_run() {
-  local task="" variant="default" cpus="4" memory="4G" user="root" exec_cmd="" exec_file="" root="" monitor=0 available="" append=() rwdirs=() disks=() extra=()
+  local task="" variant="default" cpus="2" memory="2G" user="root" exec_cmd="" exec_file="" root="" monitor=0 available="" append=() rwdirs=() disks=() extra=()
   while [ $# -gt 0 ]; do
     case "$1" in
       --variant)
